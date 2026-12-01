@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Add a serial console only to the disposable copy of an R32 USB image."""
+"""Add a serial console only to the disposable copy of a qualified USB image."""
 import re
 from pathlib import Path
 import sys
@@ -12,7 +12,9 @@ FLAGS = (
 )
 
 
-def instrument(raw):
+def instrument(raw, profile="r32"):
+    if profile not in {"r32", "r33"}:
+        raise ValueError("unknown diagnostic fixture profile")
     out = []
     found = 0
     for line in raw.splitlines():
@@ -35,7 +37,7 @@ def instrument(raw):
             "    insmod serial",
             "    serial --unit=0 --speed=115200",
             "    terminal_output serial",
-            "    echo R32_USB_GRUB_ENTERED=1",
+            f"    echo {profile.upper()}_USB_GRUB_ENTERED=1",
             line[:m.end()] + args.rstrip() + " " + FLAGS,
         ]
         found += 1
@@ -44,8 +46,26 @@ def instrument(raw):
     return "\n".join(out) + "\n"
 
 
+def boot_ok(serial, profile):
+    if profile not in {"r32", "r33"}:
+        raise ValueError("unknown diagnostic fixture profile")
+    serial = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", serial).replace("\r", "")
+    release = "7.2.15-mipad2-integrated-" + profile
+    expected = re.escape(release)
+    cmdline = re.search(r"Kernel command line:[^\n]*", serial)
+    return (f"{profile.upper()}_USB_GRUB_ENTERED=1" in serial and
+            re.search(r"Linux version " + expected + r"(?=\s)", serial) is not None and
+            cmdline is not None and
+            "systemd.mask=mipad2-usb-installer.service" in cmdline[0].split() and
+            (re.search(r"Reached target .*Multi-User System", serial) is not None or
+             "mipad2 login:" in serial))
+
+
 if __name__ == "__main__":
-    source, target = map(Path, sys.argv[1:])
-    result = instrument(source.read_text())
+    if len(sys.argv) not in (3, 4):
+        raise SystemExit("expected original config, output and optional profile")
+    source, target = map(Path, sys.argv[1:3])
+    profile = sys.argv[3] if len(sys.argv) == 4 else "r32"
+    result = instrument(source.read_text(), profile)
     with target.open("x") as f:
         f.write(result)

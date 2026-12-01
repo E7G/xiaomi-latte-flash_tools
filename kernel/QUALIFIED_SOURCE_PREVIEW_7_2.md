@@ -190,3 +190,21 @@ qualify the new separately compiled Arch package, the R33 rootfs or the
 physical board. Treat R33 as **not for production**, even after a build
 succeeds. It does not replace the current LPAT31 installation or alter
 the legacy Arch/CachyOS branch.
+
+### Independently boot the R33 artifacts
+
+After the kernel producer succeeds, download the package artifact
+xiaomi-latte-cachyos-kernel. Verify the package SHA-256 against the run's
+manifest and supply that digest to the existing package VM workflow. After
+the DNX job succeeds, verify the USB .img.xz checksum and use its distinct
+digest in the USB VM workflow. For either workflow use kernel_profile=r33,
+producer_run=<image run ID>, producer_sha=<exact Flash Tools commit>,
+and artifact_sha256=<package or USB SHA-256>.
+
+The workflows keep their old filenames
+mipad2-72-r32-package-vm.yml and mipad2-72-r32-usb-rootfs-vm.yml so existing
+R32 replay commands still work. The default R32 consumes only its previous
+pinned inputs. R33 additionally checks producer identity, run and upload
+status and boots the exact selected release. Its USB verifier requires
+the installer mask in the actual guest kernel command line before it
+accepts a userspace result. These VMs have no tablet, real disks or network.

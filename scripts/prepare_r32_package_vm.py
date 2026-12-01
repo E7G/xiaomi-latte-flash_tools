@@ -9,9 +9,9 @@ import tarfile
 from pathlib import Path, PurePosixPath
 
 from resolve_kernel_artifact import digest, verify
+from select_mipad2_image_kernel import select
 
 MARKER = b"~Module signature appended~\n"
-RELEASE = "7.2.15-mipad2-integrated-r32"
 
 
 def check(condition, why):
@@ -19,13 +19,15 @@ def check(condition, why):
         raise ValueError(why)
 
 
-def prepare(manifest, source, pin, work):
-    info = verify(manifest, None, source, pin)
-    check(info["package_format"] == "source-ci" and info["kernelrelease"] == RELEASE,
-          "expected the R32 source package")
+def prepare(manifest, source, pin, work, profile="r32"):
+    expected = select(profile, source)
+    release = expected["kernelrelease"]
+    info = verify(manifest, None, expected["source_commit"], pin)
+    check(info["package_format"] == "source-ci" and info["kernelrelease"] == release,
+          f"expected the {profile} source package")
     package = Path(info["package"])
     work.mkdir()
-    prefix = ("usr", "lib", "modules", RELEASE)
+    prefix = ("usr", "lib", "modules", release)
     root = work / "guest"
     modules = root.joinpath(*prefix)
     files = set()
@@ -73,7 +75,7 @@ def prepare(manifest, source, pin, work):
     print(f"PACKAGE_SHA256={pin}")
     print(f"KERNEL_SHA256={hashlib.sha256(kern.read_bytes()).hexdigest()}")
     print(f"PACKAGE_MODULES={len(files)}")
-    print(f"PACKAGE_RELEASE={RELEASE}")
+    print(f"PACKAGE_RELEASE={release}")
 
 
 if __name__ == "__main__":
@@ -82,5 +84,6 @@ if __name__ == "__main__":
     p.add_argument("source")
     p.add_argument("sha256")
     p.add_argument("work", type=Path)
+    p.add_argument("--profile", choices=("r32", "r33"), default="r32")
     a = p.parse_args()
-    prepare(a.manifest, a.source, a.sha256, a.work)
+    prepare(a.manifest, a.source, a.sha256, a.work, a.profile)
