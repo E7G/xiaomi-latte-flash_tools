@@ -164,3 +164,29 @@ serial and multi-user boot arguments; the USB installer was masked and
 QEMU had no network or real eMMC. The previous USB artifact retains its
 separate historical evidence. The live tablet was not modified; graphical
 touch interaction remains unqualified.
+
+## R33 consolidated-source preview (opt-in)
+
+After Linux PR #109, the consolidation is pinned at
+[d7734a959ba853ddec3e05ec93af04c2383c9a87](https://github.com/E7G/linux_latte/tree/mipad2-7.2.15-consolidated-20261202).
+The R33 profile requires the exact successful source
+[build](https://github.com/E7G/linux_latte/actions/runs/46634490786) and
+[UEFI one-shot/fallback test](https://github.com/E7G/linux_latte/actions/runs/46755246015)
+before using that SHA in the same pinned Arch toolchain:
+
+    gh workflow run build-dnx.yml -R E7G/xiaomi-latte-flash_tools \
+      --ref codex/mipad2-7.2-integrated -f kernel_profile=r33
+
+The optional kernel_commit input is an exact SHA assertion, not a way
+to select unsupported code. R33 always builds from source. It cannot
+reuse the old R32 package. The workflow compares the installed release and
+source SHA against the profile in the actual rootfs and publishes the
+selected profile as part of the receipt. Its USB, DNX and receipt artifact
+names gain an -r33 suffix. The default remains r32, with unchanged
+inputs for R32 reproduction and unchanged legacy R32 artifact names.
+
+The earlier UEFI validation used the consolidated CI kernel. It does not
+qualify the new separately compiled Arch package, the R33 rootfs or the
+physical board. Treat R33 as **not for production**, even after a build
+succeeds. It does not replace the current LPAT31 installation or alter
+the legacy Arch/CachyOS branch.
