@@ -233,3 +233,46 @@ SHA256SUMS. Run the same read-only check on a downloaded tar:
 
     python3 scripts/verify_mipad2_trial_bundle.py mipad2-r33-kernel-trial.tar \
       --archive-sha256 <trial-archive-digest> --package-sha256 <verified-ALPM-digest>
+
+### Published R33 verification receipts
+
+- [Full source build and preview publication](https://github.com/E7G/xiaomi-latte-flash_tools/actions/runs/46757491959):
+  Flash Tools commit `cfc1a907a384add40b887c18f8a53bdc114b5ee4` rebuilt
+  the pinned Linux source, verified the installed kernel and the compact
+  GNOME Shell 51.1 keyboard resources, and published separate USB and DNX
+  outputs. The USB XZ SHA-256 is
+  `53ddd960648c56d85cf00bafd78ce20f1458fc7109ccac4cc0c728a8fb35fcd9`.
+- [Independent package boot](https://github.com/E7G/xiaomi-latte-flash_tools/actions/runs/46762915987):
+  ALPM SHA-256
+  `85ad3fa038a6240390a17d91c0faac31889e93126c606783464dcde38977496d`;
+  bzImage SHA-256
+  `43d792f350d5c1fda0ba66e022ab12e4c9974cbd31eeb02b8c3d796ca2359c2c`.
+  The VM loaded 11 original signed modules, rejected an unsigned control,
+  and exported a kernel-only trial tar with SHA-256
+  `3312f9890da96b7da702af7007055701be4dd7fcc65612f3539dea694d3df206`.
+  Its 42 payload files include all 37 original packaged modules.
+- [Independent USB rootfs boot](https://github.com/E7G/xiaomi-latte-flash_tools/actions/runs/46765562114):
+  the verifier booted a disposable copy of the exact USB XZ above through
+  OVMF/GRUB to `7.2.15-mipad2-integrated-r33` and the login prompt. The
+  kernel command line masked the installer, and no real storage or
+  network was attached. This is not a DNX deployment or an EFI trust-chain
+  test on the physical Mi Pad 2.
+- Retained R32 producer artifacts still pass the updated
+  [package](https://github.com/E7G/xiaomi-latte-flash_tools/actions/runs/46758724507)
+  and [USB](https://github.com/E7G/xiaomi-latte-flash_tools/actions/runs/46758784369)
+  verifiers. R32 remains the default profile.
+
+These Actions artifacts have finite retention. The GitHub instructions
+above rebuild from the source and toolchain pins, not from those expired
+binary artifacts. Rebuilt image hashes can differ for the reasons in
+the build boundary.
+
+### Current upgrade limitation
+
+USB preview boot is not evidence for an in-place kernel upgrade. A
+disposable Arch ALPM transaction using the exact R32 and R33 packages
+above removed the R32 kernel path, but the stock generated
+`linux-latte-integrated-7-2.preset` still referenced it. Do not treat R33
+as an in-place upgrade for an existing R32 image. A fix must keep local
+preset customizations and the separate EFI signing flow intact, then
+pass a real ALPM upgrade with initramfs regeneration before rollout.
