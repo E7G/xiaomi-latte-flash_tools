@@ -1,3 +1,5 @@
+> **7.2.15 独立预览**：[GitHub 构建与验收范围](kernel/QUALIFIED_SOURCE_PREVIEW_7_2.md)。以下旧版刷机说明不等同于此预览的实机验收。
+
 # 小米平板 2 CachyOS 一键刷机包
 
 面向 Xiaomi Mi Pad 2（`latte`）的 CachyOS/Arch Linux 镜像。当前默认桌面为针对平板优化的
@@ -5,6 +7,10 @@ GNOME Wayland（构建脚本仍保留 Plasma 可选配置），内核来自 [`E7
 
 
 ## 7.2 整合部署候选分支
+
+手动 Actions 源码构建只接受已进入内核 7.2 整合分支的完整提交 SHA。
+源码版包可识别正式 7.2 稳定补丁版本（例如 7.2.15），与上面的 LPAT 签名包
+使用不同的交付格式；提交、校验和和 7.2 系列必须通过核验后才会进入镜像构建。
 
 `codex/mipad2-7.2-integrated` 支持 `7.2.15-mipad2-integrated-lpat9` 的独立 Arch
 包。该内核已在平板上通过启动、双摄采集、亮度及 S0i3 唤醒测试，Arch 包保留了原始
@@ -21,6 +27,11 @@ LPAT30 和 LPAT31 分别使用独立的可选 Arch 包
 默认内核或 LPAT9。LPAT30 含已在真机验证的双摄方向接口；LPAT31 额外修复了后摄
 马达从运行时低功耗恢复、断电归零时未走到目标位置的问题。压包、校验通过不代表
 已完成 DNX 刷机或 S0i3 验收。
+
+离线镜像实验可同时设置 `MIPAD2_EFI_SIGNING_KEY` 与
+`MIPAD2_EFI_SIGNING_CERT`，使用成对的 PEM 签名材料。私钥不会写入镜像；
+构建会用该证书验签内核、GRUB 和 EFI 回退入口。实验用证书不能替代目标设备的
+信任配置，不代表可在真机开启 Secure Boot 时直接启动。
 
 此前候选版本的测试记录见 [7.2 部署证据](kernel/KERNEL_DELIVERY_7_2.md)。
 
@@ -64,6 +75,13 @@ Kernel upgrades now run a pre-transaction Secure Boot check. If Secure Boot is e
 DNX_flash-boot.bat
 ```
 
+## 7.2 镜像的本地播放
+
+新建 7.2 镜像的 mpv 默认使用 OpenGL 输出，仅尝试对 H.264 和 VP8 使用
+VA-API 硬解并回拷；不支持时仍可软解。这一组合在 Mi Pad 2 实机的隔离
+Wayland 会话中验证；它不会改 Brave，也不会覆盖已有的系统 mpv 配置。
+用户可以在 ~/.config/mpv/mpv.conf 或命令行覆盖这些默认值。
+
 ## 生成物
 
 ### Windows 一键刷机
@@ -88,13 +106,21 @@ SHA256，不再与 Windows 一键刷机包混装。
 1. 用 Rufus、balenaEtcher 或 `xzcat | dd` 把 `.img.xz` 写入整个 U 盘；
 2. 小米平板 2 从该 U 盘启动；
 3. systemd 安装服务会在登录界面前自动运行；
-4. 无需点击或输入，安装器会自动清空内部 `/dev/mmcblk0`，复制当前完整系统、
+4. 无需点击或输入，安装器会自动清空内部 `/dev/mmcblk0`，复制当前系统和用户数据、
    写入同一套签名 EFI、更新 UUID/GRUB 并自动关机；
 5. 拔掉 U 盘，再开机即可进入内部 eMMC 上的系统。
 
 安装器会验证启动源不是内部 eMMC、校验目标容量，并使用 Btrfs 只读快照复制
-系统和用户数据；不会把运行中的可变文件系统直接 `dd` 到内部存储。
+系统和用户数据（分别创建可写的 @ 与 @home）；不会把运行中的可变文件系统直接 `dd` 到内部存储。
+Btrfs 快照不包含嵌套子卷；如果来源的 @ 或 @home 含有嵌套子卷（包括只读快照），
+安装器会在清空前停止，不会静默漏掉这些数据。独立于 @ 与 @home 的其他顶层子卷不复制。
 从内部 eMMC 启动时，安装服务会自动跳过，不会覆盖自身。
+新镜像的 GRUB 从固件实际选中的 EFI 分区读取配置，不依赖 U 盘的 FAT 标识。
+安装器在清空前验证来源启动文件，随后为 eMMC 生成不同的 FAT 标识并更新 fstab；
+若旧 U 盘不具备这一启动方案，会在清空前要求重新生成镜像。
+目前这条传统 USB 安装流程只在系统能确认 Secure Boot 已关闭时运行；
+开启、无法读取状态，或检测到从 UKI 启动时，都会在写入 eMMC 前停止。离线签名的验证并不代表
+当前安装器能为新根分区生成可安全启动的目标。
 
 ## 启动链
 

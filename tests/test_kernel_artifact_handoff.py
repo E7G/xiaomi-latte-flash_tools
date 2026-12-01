@@ -54,6 +54,16 @@ class ArtifactTests(unittest.TestCase):
         self.package = self.root / (self.base+'-'+self.version+'-x86_64.pkg.tar.zst')
         self.manifest = self.root/'kernel-artifact.json'
 
+    def select_identity(self, release, base=None):
+        base = base or self.base
+        version = release.replace('-', '_') + '.r20261023000000.g' + self.commit[:12] + '-1'
+        changes = [(self.release, release), (self.version, version), (self.base, base)]
+        for old, new in changes:
+            self.files = {k.replace(old, new): v.replace(old.encode(), new.encode())
+                          for k, v in self.files.items()}
+        self.release, self.version, self.base = release, version, base
+        self.package = self.root / f'{base}-{version}-x86_64.pkg.tar.zst'
+
     def pack(self, extra=()):
         archive = io.BytesIO()
         modes = {dest: mode for _, dest, mode in PAYLOAD}
@@ -76,6 +86,46 @@ class ArtifactTests(unittest.TestCase):
         self.assertEqual(result['package_format'], 'source-ci')
         self.assertEqual(result['kernelrelease'], self.release)
         self.assertFalse(result['image_or_device_touched'])
+
+    def test_stable_7215_source_to_rootfs_boundary(self):
+        self.select_identity('7.2.15-mipad2-integrated-r3')
+        env=self.prepare_shell()
+        env['EXPECTED_KERNEL_FAMILY']='7.2'
+        result=self.dnx(env)
+        self.assertEqual(result.returncode,91,result.stderr)
+        info=json.loads(self.manifest.read_text())
+        self.assertEqual(info['kernelrelease'],self.release)
+        self.assertTrue((self.root/'rootfs-validated').exists())
+
+    def test_external_family_pin_rejects_other_source_before_image_copy(self):
+        self.select_identity('6.14.0-mipad2-cachyos','linux-latte-cachyos')
+        env=self.prepare_shell()
+        self.assertEqual(resolver.verify(self.manifest,None,self.commit,self.pin)['kernelrelease'],self.release)
+        env['EXPECTED_KERNEL_FAMILY']='7.2'
+        result=self.dnx(env)
+        self.assertNotEqual(result.returncode,91)
+        self.assertIn('Artifact kernel family',result.stderr)
+        self.assertFalse((self.root/'device_files').exists())
+        self.assertFalse((self.root/'rootfs-validated').exists())
+
+    def test_direct_rootfs_rejects_family_pin_before_nbd(self):
+        self.select_identity('6.14.0-mipad2-cachyos','linux-latte-cachyos')
+        env=self.prepare_shell()
+        env.update(KERNEL_PACKAGE=str(self.package),KERNEL_ARTIFACT_MANIFEST=str(self.manifest),
+                   EXPECTED_KERNEL_FAMILY='7.2')
+        result=subprocess.run(['bash','build_rootfs.sh'],cwd=self.root,env=env,
+                              capture_output=True,text=True)
+        self.assertNotEqual(result.returncode,91)
+        self.assertIn('Artifact kernel family',result.stderr)
+        self.assertFalse((self.root/'rootfs-validated').exists())
+
+    def test_source_release_banner_and_pkgver_patchlevel_cannot_disagree(self):
+        self.select_identity('7.2.15-mipad2-integrated-r3')
+        self.files['.PKGINFO']=self.files['.PKGINFO'].replace(b'7.2.15_mipad2',b'7.2.0_mipad2')
+        self.package=self.package.with_name(self.package.name.replace('7.2.15_mipad2','7.2.0_mipad2'))
+        self.pack()
+        with self.assertRaisesRegex(ValueError, 'version/commit'):
+            resolver.inspect(self.package,self.pin,self.commit)
 
     def test_wrong_digest(self):
         self.pack()
@@ -204,9 +254,32 @@ class ArtifactTests(unittest.TestCase):
         self.assertEqual(jobs['dnx']['needs'],'kernel')
         self.assertEqual(jobs['kernel']['outputs']['sha256'],'${{ steps.kernel-artifact.outputs.sha256 }}')
         guard=next(i for i,x in enumerate(steps) if x.get('name')=='Verify downloaded kernel before loading NBD')
+        fastboot=next(i for i,x in enumerate(steps) if x.get('name')=='Download and verify the pinned Windows Platform-Tools')
         nbd=next(i for i,x in enumerate(steps) if x.get('name')=='Prepare NBD devices')
         build=next(x for x in steps if x.get('name')=='Build rootfs and one-click package')
-        self.assertLess(guard,nbd)
+        self.assertLess(guard,fastboot)
+        self.assertLess(fastboot,nbd)
+        self.assertIn('fetch_windows_platform_tools.sh --fetch',steps[fastboot]['run'])
+        self.assertEqual(workflow['env']['EXPECTED_KERNEL_FAMILY'],'7.2')
+        self.assertIn('--require-family "$EXPECTED_KERNEL_FAMILY"',steps[guard]['run'])
+        self.assertIn('-e EXPECTED_KERNEL_FAMILY',build['run'])
+        source=next(x for x in jobs['kernel']['steps'] if x.get('id')=='kernel-source')
+        pin = workflow['env']['KERNEL_SOURCE_SHA']
+        self.assertEqual(pin, '603f99209cba3fc41e697890f980f68873f94c52')
+        self.assertEqual(workflow.get('on', workflow.get(True))['workflow_dispatch']['inputs']['kernel_commit']['default'], pin)
+        self.assertIn('[[ "$commit" == "$KERNEL_SOURCE_SHA" ]]', source['run'])
+        self.assertIn('ghapi "commits/$commit"', source['run'])
+        self.assertNotIn('git/ref/heads/', source['run'])
+        sdk=next(x for x in jobs['kernel']['steps'] if 'pinned Arch SDK' in x.get('name',''))
+        self.assertRegex(workflow['env']['ARCH_BUILD_IMAGE'], r'@sha256:[0-9a-f]{64}$')
+        self.assertEqual(workflow['env']['ARCH_KERNEL_ARCHIVE'], '2026/11/25')
+        self.assertIn('-e ARCH_KERNEL_ARCHIVE', sdk['run'])
+        self.assertIn('archive.archlinux.org/repos/%s/', sdk['run'])
+        self.assertIn('"$ARCH_BUILD_IMAGE"', sdk['run'])
+        self.assertIn('kernel-output/kernel-sdk-packages.txt', sdk['run'])
+        self.assertFalse(any('actions/cache' in step.get('uses', '') for step in jobs['kernel']['steps']))
+        self.assertIn('MIPAD2_EFI_SIGNING_KEY=/run/preview-signing/preview.key', build['run'])
+        self.assertIn('target=/run/preview-signing,readonly', build['run'])
         for step in [steps[guard],build]:
             self.assertEqual(step['env']['EXPECTED_KERNEL_SHA256'],'${{ needs.kernel.outputs.sha256 }}')
             self.assertEqual(step['env']['EXPECTED_KERNEL_SOURCE_COMMIT'],'${{ needs.kernel.outputs.source_commit }}')
@@ -214,15 +287,32 @@ class ArtifactTests(unittest.TestCase):
         self.assertNotIn('if',verify)  # cached archives are revalidated too
         upload=next(x for x in jobs['kernel']['steps'] if x.get('name')=='Upload kernel package for DNX job')
         self.assertIn('kernel-output/kernel-artifact.json',upload['with']['path'])
+        self.assertIn('kernel-output/kernel-sdk-pins.txt',upload['with']['path'])
+        old=next(x for x in jobs['kernel']['steps'] if x.get('name')=='Validate the exact retained R32 producer')
+        self.assertEqual(old['if'],'inputs.reuse_verified_r32_kernel')
+        self.assertIn('.head_sha == $sha',old['run'])
+        self.assertEqual(workflow['env']['R32_REUSE_RUN'],'46117291288')
+        self.assertEqual(workflow['env']['R32_REUSE_PACKAGE_SHA256'],
+                         'd7e2791f5e1d5c449213ecbe4ebd5629da4181c45e0cfddcc908b3024da40b47')
+        self.assertIn('artifact_sha="$R32_REUSE_PACKAGE_SHA256"',verify['run'])
+        final_gate=next(x for x in steps if x.get('name')=='Verify boot image layout')
+        self.assertIn('test "$(cat "$doc/source-commit")" = "$KERNEL_SOURCE_SHA"', final_gate['run'])
+        self.assertIn('test "$(cat "$doc/kernel-release")" = "$KERNEL_RELEASE_PIN"', final_gate['run'])
+        self.assertIn('mipad2-gnome-osk-patch --verify', final_gate['run'])
 
     def prepare_shell(self):
         self.record();scripts=self.root/'scripts';scripts.mkdir();out=self.root/'kernel-output';out.mkdir()
         for name in ['resolve_kernel_artifact.py','package_integrated_kernel.py','preflight_integrated_kernel_package.py','stage_kernel_support.py','build_dnx_package.sh']:
             shutil.copyfile(REPO/'scripts'/name,scripts/name)
+        # Test only the handoff in this fixture; the fetcher's pin is tested separately.
+        (scripts/'fetch_windows_platform_tools.sh').write_text(
+            'set -eu\ntest "$1" = --fetch\nprintf checked > platform-checked\n'
+            'exit "${MOCK_PLATFORM_EXIT:-0}"\n')
         shutil.copyfile(self.package,out/self.package.name);shutil.copyfile(self.manifest,out/self.manifest.name)
         prefix=(REPO/'build_rootfs.sh').read_text().split('if [[ ! -d /sys/module/nbd ]]; then',1)[0]
         (self.root/'build_rootfs.sh').write_text(prefix+'\nprintf validated > rootfs-validated\nexit 91\n')
         env={k:v for k,v in os.environ.items() if not k.startswith(('KERNEL_','EXPECTED_KERNEL_','CAMERA_CANDIDATE_'))}
+        env.pop('MOCK_PLATFORM_EXIT',None)
         env.update(EXPECTED_KERNEL_SOURCE_COMMIT=self.commit,EXPECTED_KERNEL_SHA256=self.pin,PYTHONDONTWRITEBYTECODE='1')
         return env
 
@@ -238,6 +328,16 @@ class ArtifactTests(unittest.TestCase):
     def test_dnx_fails_before_copy_without_trusted_pin(self):
         env=self.prepare_shell();del env['EXPECTED_KERNEL_SHA256'];result=self.dnx(env)
         self.assertNotEqual(result.returncode,91)
+        self.assertFalse((self.root/'device_files').exists())
+        self.assertFalse((self.root/'rootfs-validated').exists())
+        self.assertFalse((self.root/'platform-checked').exists())
+
+    def test_dnx_fails_before_copy_on_platform_archive_verification_failure(self):
+        env=self.prepare_shell()
+        env['MOCK_PLATFORM_EXIT']='52'
+        result=self.dnx(env)
+        self.assertEqual(result.returncode,52,result.stderr)
+        self.assertTrue((self.root/'platform-checked').exists())
         self.assertFalse((self.root/'device_files').exists())
         self.assertFalse((self.root/'rootfs-validated').exists())
 
