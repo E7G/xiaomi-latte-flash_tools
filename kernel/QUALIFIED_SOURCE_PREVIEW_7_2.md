@@ -208,3 +208,19 @@ pinned inputs. R33 additionally checks producer identity, run and upload
 status and boots the exact selected release. Its USB verifier requires
 the installer mask in the actual guest kernel command line before it
 accepts a userspace result. These VMs have no tablet, real disks or network.
+
+### Kernel-only R33 payload for a separate boot slot
+
+A passing R33 package VM run exports mipad2-r33-kernel-trial-not-an-installer
+with an inert tar archive and SHA256SUMS. It contains the exact R33 kernel,
+config, 37 packaged modules, module metadata and a file-by-file provenance
+manifest. It does not contain an initramfs, boot menu, signing key, package
+hooks, installer, or the unsigned VM test control. Export is refused if the
+VM did not boot the same package and kernel digest under module enforcement.
+
+Use the distinct R33 release for any future side-by-side hardware trial:
+the Ubuntu qualification artifact's release-ci name is also used by a
+previous trial, so those modules must not be substituted for one another.
+No slot is installed or armed by this workflow. A physical test still needs
+an independently generated initramfs matching the tablet and one-shot
+rollback validation. The existing LPAT31 default is not changed.

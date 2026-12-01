@@ -67,6 +67,29 @@ jobs:
           mkdir "$RUNNER_TEMP/package-proof"
           bash scripts/boot_r32_package_vm.sh "$RUNNER_TEMP/package-input/kernel-artifact.json" \
             "$PACKAGE_SOURCE" "$PACKAGE_SHA256" "$RUNNER_TEMP/package-proof" "$PREVIEW_PROFILE"
+      - name: Export only the independently booted R33 kernel and module tree
+        if: steps.input.outputs.profile == 'r33'
+        env:
+          PACKAGE_SOURCE: ${{ steps.input.outputs.source }}
+          PACKAGE_SHA256: ${{ steps.input.outputs.sha256 }}
+        run: |
+          out="$RUNNER_TEMP/r33-trial"
+          mkdir "$out"
+          cd "$out"
+          python3 -B "$GITHUB_WORKSPACE/scripts/export_mipad2_trial_bundle.py" \
+            "$RUNNER_TEMP/package-input/kernel-artifact.json" "$PACKAGE_SOURCE" \
+            "$PACKAGE_SHA256" "$RUNNER_TEMP/package-proof" \
+            "$out/mipad2-r33-kernel-trial.tar" > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - name: Publish the inert R33 kernel trial payload
+        if: steps.input.outputs.profile == 'r33'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mipad2-r33-kernel-trial-not-an-installer
+          path: ${{ runner.temp }}/r33-trial/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

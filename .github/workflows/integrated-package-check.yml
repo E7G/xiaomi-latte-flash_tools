@@ -14,6 +14,8 @@ on:
       - scripts/select_mipad2_preview_vm.py
       - scripts/resolve_mipad2_preview_vm.sh
       - tests/test_r32_usb_vm_menu.py
+      - tests/test_mipad2_trial_bundle.py
+      - scripts/export_mipad2_trial_bundle.py
       - device_files/mipad2-kernel-install
       - device_files/kernel.hook
       - device_files/kernel-preflight.hook
@@ -67,6 +69,7 @@ jobs:
         run: |
           python3 tests/test_mpv_image_defaults.py
           python3 -B tests/test_r32_usb_vm_menu.py
+          python3 -B tests/test_mipad2_trial_bundle.py
           for script in build_rootfs.sh device_files/mipad2-kernel-install device_files/mipad2-kernel-preflight; do bash -n "$script"; done
           sudo env PYTHONPATH="$PWD/scripts:$PWD/tests" python3 -m unittest \
             test_kernel_artifact_handoff test_modern_kernel_handoff test_kernel_support_staging
