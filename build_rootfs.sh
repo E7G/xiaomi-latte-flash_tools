@@ -297,6 +297,31 @@ ibus ibus-libpinyin
 )
 
 alias run="arch-chroot $mount_dir"
+install_kernel_preset() {
+	local preset release_receipt
+	preset="$mount_dir/etc/mkinitcpio.d/$KERNEL_PKGBASE.preset"
+	release_receipt="$mount_dir/usr/share/doc/$KERNEL_PKGBASE/kernel-release"
+	if [[ "$KERNEL_PKGBASE" == linux-latte-integrated-7-2 &&
+	      ( -e "$release_receipt" || -L "$release_receipt" ) ]]; then
+		# Only the source-build 7.2 package supplies this receipt. Keep the
+		# kernel copy/signing to our separate ESP hook, not mkinitcpio.
+		[[ -f "$release_receipt" && ! -L "$release_receipt" &&
+		   "$(cat "$release_receipt")" == "$kernel_release" ]] || {
+			echo 'Source-build kernel release receipt does not match installed kernel' >&2; exit 1
+		}
+		install -m0644 "$device_file/mipad2-source-7.2.preset" "$preset"
+	else
+		cat > "$preset" <<EOF
+ALL_config="/etc/mkinitcpio.conf"
+ALL_kver="/usr/lib/modules/$kernel_release/vmlinuz"
+PRESETS=('default' 'fallback')
+default_image="/boot/initramfs-$KERNEL_PKGBASE.img"
+fallback_image="/boot/initramfs-$KERNEL_PKGBASE-fallback.img"
+fallback_options="-S autodetect"
+EOF
+	fi
+}
+
 install_packages() {
 	# 安装基础包
 	pacstrap -C "${device_file}"/pacman.conf -c $mount_dir base iptables-nft ${firmware[@]} grub efibootmgr sbsigntools
@@ -348,14 +373,7 @@ install_packages() {
 
 	declare -n desktop=$desktop_type
 	pacstrap -C "${device_file}"/pacman.conf -c $mount_dir ${packages[@]} ${desktop[@]} mkinitcpio
-	cat > "$mount_dir/etc/mkinitcpio.d/$KERNEL_PKGBASE.preset" <<EOF
-ALL_config="/etc/mkinitcpio.conf"
-ALL_kver="/usr/lib/modules/$kernel_release/vmlinuz"
-PRESETS=('default' 'fallback')
-default_image="/boot/initramfs-$KERNEL_PKGBASE.img"
-fallback_image="/boot/initramfs-$KERNEL_PKGBASE-fallback.img"
-fallback_options="-S autodetect"
-EOF
+	install_kernel_preset
 
 	if ! grep -qs "archlinuxcn" $mount_dir/etc/pacman.conf;then
 		cat <<EOF >> $mount_dir/etc/pacman.conf

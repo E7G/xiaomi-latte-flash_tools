@@ -30,6 +30,9 @@ on:
       - device_files/mipad2-kernel-preflight
       - tests/test_kernel_artifact_handoff.py
       - tests/test_kernel_preflight.py
+      - tests/test_source_kernel_preset.py
+      - device_files/mipad2-source-7.2.preset
+      - scripts/migrate_mipad2_source_preset.py
       - tests/test_kernel_support_staging.py
       - tests/test_image_signing.py
       - tests/test_image_user_profile.py
@@ -75,6 +78,7 @@ jobs:
           sudo env PYTHONPATH="$PWD/scripts:$PWD/tests" python3 -m unittest \
             test_kernel_artifact_handoff test_modern_kernel_handoff test_kernel_support_staging
           python3 tests/test_kernel_preflight.py
+          python3 -B tests/test_source_kernel_preset.py
           python3 tests/test_image_signing.py
           python3 tests/test_image_user_profile.py
           python3 tests/test_camera_focus_guard.py

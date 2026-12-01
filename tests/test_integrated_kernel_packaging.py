@@ -247,6 +247,7 @@ class RootfsKernelBaseTests(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup);self.root=Path(self.temp.name)
         text=(REPO/'build_rootfs.sh').read_text();start=text.index('\tmapfile -t installed_releases')
         end=text.index('\n\tif ! grep -qs "archlinuxcn"',start);self.block=text[start:end]
+        self.preset_helper=text[text.index('install_kernel_preset() {'):text.index('install_packages() {')]
         (self.root/'boot').mkdir();(self.root/'usr/lib/modules').mkdir(parents=True)
         (self.root/'etc/mkinitcpio.d').mkdir(parents=True)
 
@@ -254,7 +255,7 @@ class RootfsKernelBaseTests(unittest.TestCase):
         directory=self.root/'usr/lib/modules'/release;directory.mkdir();(directory/'vmlinuz').write_text('fixture')
         if metadata is not None:(directory/'pkgbase').write_text(metadata+'\n')
         script=('set -e\npacstrap() { :; }\ndeclare -a packages=() fixture=()\n'
-                'desktop_type=fixture\nmount_dir=')+str(self.root)+'\nKERNEL_PKGBASE='+explicit+'\n'+self.block+'\nprintf "BASE=%s\\n" "$KERNEL_PKGBASE"\n'
+                'desktop_type=fixture\nmount_dir=')+str(self.root)+'\nKERNEL_PKGBASE='+explicit+'\n'+self.preset_helper+self.block+'\nprintf "BASE=%s\\n" "$KERNEL_PKGBASE"\n'
         return subprocess.run(['bash','-c',script],capture_output=True,text=True)
 
     def test_72_base_from_package_metadata(self):

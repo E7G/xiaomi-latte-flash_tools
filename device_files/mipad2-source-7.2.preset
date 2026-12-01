@@ -1,0 +1,19 @@
+ALL_config="/etc/mkinitcpio.conf"
+# BEGIN MIPAD2 SOURCE KERNEL RELEASE
+# This ALPM-owned receipt changes in the same transaction as its modules.
+# Use the release, not a /boot destination that mkinitcpio might copy to.
+ALL_kver=invalid-mipad2-source-kernel
+if [[ -r /usr/share/doc/linux-latte-integrated-7-2/kernel-release ]] &&
+    _mipad2_release=$(</usr/share/doc/linux-latte-integrated-7-2/kernel-release) &&
+    [[ $_mipad2_release =~ ^7\.2\.(0|[1-9][0-9]*)-mipad2-integrated-r[1-9][0-9]*$ ]] &&
+    [[ -s /usr/lib/modules/$_mipad2_release/vmlinuz &&
+       -r /usr/lib/modules/$_mipad2_release/pkgbase ]] &&
+    [[ $(<"/usr/lib/modules/$_mipad2_release/pkgbase") == linux-latte-integrated-7-2 ]]; then
+    ALL_kver=$_mipad2_release
+fi
+unset _mipad2_release
+# END MIPAD2 SOURCE KERNEL RELEASE
+PRESETS=('default' 'fallback')
+default_image="/boot/initramfs-linux-latte-integrated-7-2.img"
+fallback_image="/boot/initramfs-linux-latte-integrated-7-2-fallback.img"
+fallback_options="-S autodetect"

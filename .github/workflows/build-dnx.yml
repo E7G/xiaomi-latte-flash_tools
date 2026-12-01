@@ -394,6 +394,7 @@ jobs:
           test "${#installed_releases[@]}" = 1
           kernel_release="${installed_releases[0]}"
           test "$kernel_release" = "$EXPECTED_KERNEL_RELEASE"
+          cmp device_files/mipad2-source-7.2.preset "$rootfs/etc/mkinitcpio.d/linux-latte-integrated-7-2.preset"
           doc="$rootfs/usr/share/doc/linux-latte-integrated-7-2"
           test "$(cat "$doc/source-commit")" = "$EXPECTED_KERNEL_SOURCE_COMMIT"
           test "$(cat "$doc/kernel-release")" = "$EXPECTED_KERNEL_RELEASE"
