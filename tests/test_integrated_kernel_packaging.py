@@ -14,6 +14,7 @@ REPO=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(REPO/'scripts'))
 import package_integrated_kernel as packager
 import preflight_integrated_kernel_package as preflight
+import select_mipad2_image_kernel as profiles
 
 
 class BundleTests(unittest.TestCase):
@@ -387,15 +388,33 @@ class SourceBuild72GateTests(unittest.TestCase):
             self.assertEqual(q.returncode,0,q.stderr);self.assertEqual(q.stdout,'-r3')
         import yaml
         workflow=yaml.safe_load((REPO/'.github/workflows/build-dnx.yml').read_text())
-        self.assertEqual(workflow['env']['KERNEL_INTEGRATED_REVISION'],'32')
         self.assertEqual(workflow['env']['EXPECTED_KERNEL_FAMILY'],'7.2')
-        self.assertEqual(workflow['env']['KERNEL_RELEASE_PIN'],'7.2.15-mipad2-integrated-r32')
+        inputs=workflow.get('on', workflow.get(True))['workflow_dispatch']['inputs']
+        self.assertEqual(inputs['kernel_profile']['default'],'r32')
+        self.assertEqual(inputs['kernel_profile']['options'],['r32','r33'])
+        self.assertEqual(profiles.select('r32')['kernelrelease'],'7.2.15-mipad2-integrated-r32')
+        self.assertEqual(profiles.select('r33')['kernelrelease'],'7.2.15-mipad2-integrated-r33')
+
+    def test_profiles_do_not_cross_reuse_or_accept_unqualified_sources(self):
+        old='603f99209cba3fc41e697890f980f68873f94c52'
+        new='d7734a959ba853ddec3e05ec93af04c2383c9a87'
+        self.assertEqual(profiles.select('r32',old,True)['source_commit'],old)
+        self.assertEqual(profiles.select('r32')['artifact_suffix'],'')
+        r33=profiles.select('r33',new)
+        self.assertEqual(r33['source_commit'],new)
+        self.assertEqual(r33['qualification_runs'],['46634490786','46755246015'])
+        self.assertEqual(r33['artifact_suffix'],'-r33')
+        for args in (('r33',old),('r32',new),('r33',new,True),
+                     ('latest',''),('r33',new[:12]),('r33',new+'\\n')):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                profiles.select(*args)
 
     def test_manual_workflow_and_variable_expansion(self):
         text=(REPO/'.github/workflows/build-dnx.yml').read_text()
         self.assertIn('workflow_dispatch:',text)
         self.assertNotIn('  push:',text)
-        self.assertIn('KERNEL_REF: codex/mipad2-72-hardware-qualification',text)
+        self.assertEqual(profiles.select('r32')['source_ref'],'codex/mipad2-72-hardware-qualification')
+        self.assertEqual(profiles.select('r33')['source_ref'],'mipad2-7.2.15-consolidated-20261202')
         self.assertIn('grep -q "usr/share/doc/${pkgbase}/source-commit"',text)
         self.assertNotIn("grep -q 'usr/share/doc/${pkgbase}/source-commit'",text)
 

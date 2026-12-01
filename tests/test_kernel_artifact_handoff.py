@@ -264,10 +264,16 @@ class ArtifactTests(unittest.TestCase):
         self.assertIn('--require-family "$EXPECTED_KERNEL_FAMILY"',steps[guard]['run'])
         self.assertIn('-e EXPECTED_KERNEL_FAMILY',build['run'])
         source=next(x for x in jobs['kernel']['steps'] if x.get('id')=='kernel-source')
-        pin = workflow['env']['KERNEL_SOURCE_SHA']
-        self.assertEqual(pin, '603f99209cba3fc41e697890f980f68873f94c52')
-        self.assertEqual(workflow.get('on', workflow.get(True))['workflow_dispatch']['inputs']['kernel_commit']['default'], pin)
-        self.assertIn('[[ "$commit" == "$KERNEL_SOURCE_SHA" ]]', source['run'])
+        inputs=workflow.get('on', workflow.get(True))['workflow_dispatch']['inputs']
+        self.assertFalse(inputs['kernel_commit']['required'])
+        self.assertEqual(inputs['kernel_profile']['default'], 'r32')
+        self.assertIn('select_mipad2_image_kernel.py', source['run'])
+        self.assertIn('ghapi "actions/runs/$run"', source['run'])
+        self.assertIn('.head_sha == $commit', source['run'])
+        self.assertIn('.conclusion == "success"', source['run'])
+        self.assertEqual(steps[guard]['env']['EXPECTED_KERNEL_RELEASE'],
+                         '$'+'{{ needs.kernel.outputs.kernelrelease }}')
+        self.assertIn('jq -er .kernelrelease',steps[guard]['run'])
         self.assertIn('ghapi "commits/$commit"', source['run'])
         self.assertNotIn('git/ref/heads/', source['run'])
         sdk=next(x for x in jobs['kernel']['steps'] if 'pinned Arch SDK' in x.get('name',''))
@@ -296,9 +302,70 @@ class ArtifactTests(unittest.TestCase):
                          'd7e2791f5e1d5c449213ecbe4ebd5629da4181c45e0cfddcc908b3024da40b47')
         self.assertIn('artifact_sha="$R32_REUSE_PACKAGE_SHA256"',verify['run'])
         final_gate=next(x for x in steps if x.get('name')=='Verify boot image layout')
-        self.assertIn('test "$(cat "$doc/source-commit")" = "$KERNEL_SOURCE_SHA"', final_gate['run'])
-        self.assertIn('test "$(cat "$doc/kernel-release")" = "$KERNEL_RELEASE_PIN"', final_gate['run'])
+        self.assertIn('test "$(cat "$doc/source-commit")" = "$EXPECTED_KERNEL_SOURCE_COMMIT"', final_gate['run'])
+        self.assertIn('test "$(cat "$doc/kernel-release")" = "$EXPECTED_KERNEL_RELEASE"', final_gate['run'])
+        for suffix in ('usb-preview-not-for-production','dnx-preview-not-for-production'):
+            self.assertTrue(any(x.get('with',{}).get('name') ==
+                                'mipad2-7215-'+suffix+'$'+'{{ needs.kernel.outputs.artifact_suffix }}'
+                                for x in steps))
         self.assertIn('mipad2-gnome-osk-patch --verify', final_gate['run'])
+
+    @unittest.skipUnless(shutil.which('jq'), 'jq required for the production pin step')
+    def test_preview_workflow_executes_the_actual_allowlist_and_proof_gate(self):
+        import yaml
+        workflow=yaml.safe_load((REPO/'.github/workflows/build-dnx.yml').read_text())
+        step=next(x for x in workflow['jobs']['kernel']['steps'] if x.get('id')=='kernel-source')
+        stub=r'''
+curl() {
+    local url="${@: -1}" requested="${@: -1}"
+    printf '%s\n' "$url" >> "$TRACE_PATH"
+    case "$url" in
+      */actions/runs/46634490786|*/actions/runs/46755246015)
+        jq -cn --arg commit "$FAKE_PROOF_SHA" --arg state "$FAKE_PROOF_STATE" \
+          '{head_sha:$commit,path:".github/workflows/mipad2-72-release-config.yml",
+            status:"completed",conclusion:$state}';;
+      */commits/*)
+        jq -cn --arg commit "${requested##*/}" \
+          '{sha:$commit,commit:{committer:{date:"2026-12-01T11:14:00Z"}}}';;
+      *) return 99;;
+    esac
+}
+'''
+        old='603f99209cba3fc41e697890f980f68873f94c52'
+        new='d7734a959ba853ddec3e05ec93af04c2383c9a87'
+        cases=[
+            ('r32','','false',new,'success',old,['commits/'+old]),
+            ('r32',old,'true',new,'success',old,['commits/'+old]),
+            ('r33','','false',new,'success',new,
+             ['actions/runs/46634490786','actions/runs/46755246015','commits/'+new]),
+            ('r33',old,'false',new,'success',None,[]),
+            ('r33',new,'true',new,'success',None,[]),
+            ('r33',new,'false',old,'success',None,['actions/runs/46634490786']),
+            ('r33',new,'false',new,'in_progress',None,['actions/runs/46634490786']),
+        ]
+        for profile,commit,reuse,proof,state,expected,urls in cases:
+            with self.subTest(profile=profile, commit=commit, reuse=reuse, proof=proof, state=state):
+                with tempfile.TemporaryDirectory() as tmp:
+                    trace=Path(tmp)/'trace'
+                    output=Path(tmp)/'output'
+                    env=dict(os.environ, REQUESTED_KERNEL_PROFILE=profile,
+                             REQUESTED_KERNEL_COMMIT=commit, REUSE_VERIFIED_R32_KERNEL=reuse,
+                             GITHUB_OUTPUT=str(output), TRACE_PATH=str(trace), GH_TOKEN='fixture',
+                             FAKE_PROOF_SHA=proof, FAKE_PROOF_STATE=state, KERNEL_REPO='E7G/linux_latte')
+                    result=subprocess.run(['bash','-c',stub+'\n'+step['run']], cwd=REPO,
+                                          text=True, capture_output=True,env=env)
+                    host='https://api.github.com/repos/E7G/linux_latte/'
+                    self.assertEqual(trace.read_text().splitlines() if trace.exists() else [],
+                                     [host+item for item in urls])
+                    if expected:
+                        self.assertEqual(result.returncode,0,result.stderr)
+                        exported=dict(line.split('=',1) for line in output.read_text().splitlines())
+                        self.assertEqual(exported['commit'], expected)
+                        self.assertEqual(exported['kernelrelease'],'7.2.15-mipad2-integrated-'+profile)
+                        self.assertEqual(exported['artifact_suffix'],'-r33' if profile=='r33' else '')
+                    else:
+                        self.assertNotEqual(result.returncode,0)
+                        self.assertFalse(output.exists())
 
     def prepare_shell(self):
         self.record();scripts=self.root/'scripts';scripts.mkdir();out=self.root/'kernel-output';out.mkdir()

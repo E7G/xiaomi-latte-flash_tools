@@ -1,14 +1,19 @@
 name: Build Mi Pad 2 7.2.15 qualification image preview
-run-name: Mi Pad 2 7.2.15 qualified-source USB and DNX preview
+run-name: Mi Pad 2 7.2.15 ${{ inputs.kernel_profile }} USB and DNX preview
 
 on:
   workflow_dispatch:
     inputs:
-      kernel_commit:
-        description: 'Exact 7.2.15 source verified on the tablet (the preview rejects other SHAs)'
+      kernel_profile:
+        description: 'Pinned R32 replay or R33 consolidated (VM-only) kernel'
         required: true
+        type: choice
+        default: r32
+        options: [r32, r33]
+      kernel_commit:
+        description: 'Optional full SHA assertion; must equal the selected profile'
+        required: false
         type: string
-        default: 603f99209cba3fc41e697890f980f68873f94c52
       reuse_verified_r32_kernel:
         description: 'Reuse the exact VM-qualified R32 package for userspace-only changes'
         type: boolean
@@ -19,16 +24,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: dnx-${{ github.ref }}
+  group: dnx-${{ github.ref }}-${{ inputs.kernel_profile }}
   cancel-in-progress: true
 
 env:
   KERNEL_REPO: E7G/linux_latte
-  KERNEL_REF: codex/mipad2-72-hardware-qualification
-  KERNEL_SOURCE_SHA: 603f99209cba3fc41e697890f980f68873f94c52
   KERNEL_JOBS: '4'
-  KERNEL_INTEGRATED_REVISION: '32'
-  KERNEL_RELEASE_PIN: 7.2.15-mipad2-integrated-r32
   ARCH_BUILD_IMAGE: docker.io/library/archlinux:base-devel-20261122.0.629543@sha256:949ecb1661609ab7e8f6854ba03efd62792e7a796313738e94b040c095c20d91
   ARCH_KERNEL_ARCHIVE: '2026/11/25'
   EXPECTED_KERNEL_FAMILY: '7.2'
@@ -44,6 +45,10 @@ jobs:
     outputs:
       sha256: ${{ steps.kernel-artifact.outputs.sha256 }}
       source_commit: ${{ steps.kernel-artifact.outputs.source_commit }}
+      profile: ${{ steps.kernel-source.outputs.profile }}
+      source_ref: ${{ steps.kernel-source.outputs.source_ref }}
+      artifact_suffix: ${{ steps.kernel-source.outputs.artifact_suffix }}
+      kernelrelease: ${{ steps.kernel-source.outputs.kernelrelease }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -53,23 +58,39 @@ jobs:
         id: kernel-source
         shell: bash
         env:
+          REQUESTED_KERNEL_PROFILE: ${{ inputs.kernel_profile }}
           REQUESTED_KERNEL_COMMIT: ${{ inputs.kernel_commit }}
+          REUSE_VERIFIED_R32_KERNEL: ${{ inputs.reuse_verified_r32_kernel }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          commit="${REQUESTED_KERNEL_COMMIT}"
-          [[ "$commit" == "$KERNEL_SOURCE_SHA" ]] || { echo 'Expected the physically verified 7.2.15 source SHA' >&2; exit 1; }
+          set -euo pipefail
+          pins="$(python3 scripts/select_mipad2_image_kernel.py \
+            --profile="$REQUESTED_KERNEL_PROFILE" --commit="$REQUESTED_KERNEL_COMMIT" \
+            --reuse-r32="$REUSE_VERIFIED_R32_KERNEL")"
+          commit="$(jq -er .source_commit <<<"$pins")"
+          source_ref="$(jq -er .source_ref <<<"$pins")"
           ghapi() {
             curl --fail --silent --show-error --location \
               -H 'Accept: application/vnd.github+json' \
               -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$KERNEL_REPO/$1"
           }
+          # Check the exact consolidated build and UEFI run, not a branch tip.
+          mapfile -t qualification_runs < <(jq -r '.qualification_runs[]' <<<"$pins")
+          for run in "${qualification_runs[@]}"; do
+            ghapi "actions/runs/$run" | jq -e --arg commit "$commit" '
+              .head_sha == $commit and .path == ".github/workflows/mipad2-72-release-config.yml" and
+              .status == "completed" and .conclusion == "success"'
+          done
           # The immutable SHA, not today's branch tip, is the build input.
           commit_date="$(ghapi "commits/$commit" | jq -er --arg commit "$commit" 'select(.sha == $commit) | .commit.committer.date')"
           test -n "$commit_date"
           source_date_epoch="$(date -u -d "$commit_date" +%s)"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           echo "source_date_epoch=$source_date_epoch" >> "$GITHUB_OUTPUT"
-          echo "Building ${KERNEL_REPO}@${KERNEL_REF} (${commit}, ${commit_date})"
+          for field in profile source_ref revision kernelrelease artifact_suffix; do
+            printf '%s=%s\n' "$field" "$(jq -er --arg key "$field" '.[$key]' <<<"$pins")" >> "$GITHUB_OUTPUT"
+          done
+          echo "Building ${KERNEL_REPO}@${source_ref} (${commit}, ${commit_date})"
 
       - name: Free runner disk space
         run: |
@@ -88,6 +109,8 @@ jobs:
         if: ${{ !inputs.reuse_verified_r32_kernel }}
         env:
           KERNEL_COMMIT: ${{ steps.kernel-source.outputs.commit }}
+          KERNEL_REF: ${{ steps.kernel-source.outputs.source_ref }}
+          KERNEL_INTEGRATED_REVISION: ${{ steps.kernel-source.outputs.revision }}
           SOURCE_DATE_EPOCH: ${{ steps.kernel-source.outputs.source_date_epoch }}
         run: |
           set -euo pipefail
@@ -128,7 +151,9 @@ jobs:
         env:
           EXPECTED_KERNEL_SOURCE_COMMIT: ${{ steps.kernel-source.outputs.commit }}
           REUSE_VERIFIED_R32_KERNEL: ${{ inputs.reuse_verified_r32_kernel }}
+          EXPECTED_KERNEL_RELEASE: ${{ steps.kernel-source.outputs.kernelrelease }}
         run: |
+          set -euo pipefail
           command -v zstd >/dev/null || { sudo apt-get update && sudo apt-get install -y zstd; }
           artifact_sha="$(python3 -c 'import json; print(json.load(open("kernel-output/kernel-artifact.json"))["sha256"])')"
           if [[ "$REUSE_VERIFIED_R32_KERNEL" == true ]]; then
@@ -142,7 +167,7 @@ jobs:
             --github-output "$GITHUB_OUTPUT"
           cd kernel-output
           sha256sum -c *.pkg.tar.zst.sha256
-          test "$(jq -r .kernelrelease kernel-artifact.json)" = "$KERNEL_RELEASE_PIN"
+          test "$(jq -er .kernelrelease kernel-artifact.json)" = "$EXPECTED_KERNEL_RELEASE"
           test -s kernel-sdk-packages.txt
           grep -Fxq "image=$ARCH_BUILD_IMAGE" kernel-sdk-pins.txt
           grep -Fxq "archive=$ARCH_KERNEL_ARCHIVE" kernel-sdk-pins.txt
@@ -154,7 +179,7 @@ jobs:
           [[ "$(basename "$package")" =~ ^${pkgbase}-.+\.r[0-9]{14}\.g[0-9a-f]{12}-1-x86_64\.pkg\.tar\.zst$ ]]
           tar -tf "$package" > "$contents"
           grep -q "usr/share/doc/${pkgbase}/source-commit" "$contents"
-          test "$(tar -xOf "$package" usr/share/doc/${pkgbase}/source-commit)" = "${{ steps.kernel-source.outputs.commit }}"
+          test "$(tar -xOf "$package" usr/share/doc/${pkgbase}/source-commit)" = "$EXPECTED_KERNEL_SOURCE_COMMIT"
           grep -q 'usr/lib/firmware/intel/ipu/shisp_2401a0_v21.bin' "$contents"
           grep -q 'usr/local/libexec/mipad2-usb-serial' "$contents"
           grep -q 'usr/lib/systemd/system-sleep/mipad2-usb-serial' "$contents"
@@ -212,12 +237,15 @@ jobs:
         env:
           EXPECTED_KERNEL_SOURCE_COMMIT: ${{ needs.kernel.outputs.source_commit }}
           EXPECTED_KERNEL_SHA256: ${{ needs.kernel.outputs.sha256 }}
+          EXPECTED_KERNEL_RELEASE: ${{ needs.kernel.outputs.kernelrelease }}
         run: |
+          set -euo pipefail
           command -v zstd >/dev/null || { sudo apt-get update && sudo apt-get install -y zstd; }
           python3 scripts/resolve_kernel_artifact.py verify \
             --manifest kernel-output/kernel-artifact.json \
             --expected-source-commit "$EXPECTED_KERNEL_SOURCE_COMMIT" \
             --expected-sha256 "$EXPECTED_KERNEL_SHA256" --require-format source-ci --require-family "$EXPECTED_KERNEL_FAMILY"
+          test "$(jq -er .kernelrelease kernel-output/kernel-artifact.json)" = "$EXPECTED_KERNEL_RELEASE"
 
       - name: Download and verify the pinned Windows Platform-Tools
         run: bash scripts/fetch_windows_platform_tools.sh --fetch work/platform-tools-windows.zip
@@ -308,6 +336,11 @@ jobs:
           done
 
       - name: Verify boot image layout
+        env:
+          EXPECTED_KERNEL_SOURCE_COMMIT: ${{ needs.kernel.outputs.source_commit }}
+          EXPECTED_KERNEL_RELEASE: ${{ needs.kernel.outputs.kernelrelease }}
+          EXPECTED_KERNEL_PROFILE: ${{ needs.kernel.outputs.profile }}
+          EXPECTED_KERNEL_REF: ${{ needs.kernel.outputs.source_ref }}
         run: |
           set -Eeuxo pipefail
           sudo apt-get update
@@ -360,10 +393,10 @@ jobs:
           mapfile -t installed_releases < <(find "$rootfs/usr/lib/modules" -mindepth 1 -maxdepth 1 -type d -printf '%f\n')
           test "${#installed_releases[@]}" = 1
           kernel_release="${installed_releases[0]}"
-          test "$kernel_release" = "$KERNEL_RELEASE_PIN"
+          test "$kernel_release" = "$EXPECTED_KERNEL_RELEASE"
           doc="$rootfs/usr/share/doc/linux-latte-integrated-7-2"
-          test "$(cat "$doc/source-commit")" = "$KERNEL_SOURCE_SHA"
-          test "$(cat "$doc/kernel-release")" = "$KERNEL_RELEASE_PIN"
+          test "$(cat "$doc/source-commit")" = "$EXPECTED_KERNEL_SOURCE_COMMIT"
+          test "$(cat "$doc/kernel-release")" = "$EXPECTED_KERNEL_RELEASE"
           sudo grep -Fxq 'hwdec=auto-copy' "$rootfs/etc/mpv/mpv.conf"
           sudo grep -Fxq 'hwdec-codecs=h264,vp8' "$rootfs/etc/mpv/mpv.conf"
           cmp device_files/mipad2-install-to-emmc "$rootfs/usr/local/sbin/mipad2-install-to-emmc"
@@ -371,6 +404,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/replay-receipt"
           cp "$RUNNER_TEMP/arch-builder-image.txt" "$RUNNER_TEMP/replay-receipt/"
           cp kernel-output/kernel-artifact.json "$RUNNER_TEMP/replay-receipt/"
+          printf 'profile=%s\nsource_ref=%s\nsource_commit=%s\nkernelrelease=%s\n' \
+            "$EXPECTED_KERNEL_PROFILE" "$EXPECTED_KERNEL_REF" "$EXPECTED_KERNEL_SOURCE_COMMIT" \
+            "$EXPECTED_KERNEL_RELEASE" > "$RUNNER_TEMP/replay-receipt/kernel-profile.txt"
           cp kernel-output/kernel-sdk-{packages,pins}.txt "$RUNNER_TEMP/replay-receipt/"
           cp "$cert" "$RUNNER_TEMP/replay-receipt/preview-signing-public.crt"
           printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/replay-receipt/flash-source-commit.txt"
@@ -450,7 +486,7 @@ jobs:
       - name: Upload nonsecret replay inputs and receipt
         uses: actions/upload-artifact@v4
         with:
-          name: mipad2-7215-qualified-source-preview-receipt
+          name: mipad2-7215-qualified-source-preview-receipt${{ needs.kernel.outputs.artifact_suffix }}
           path: ${{ runner.temp }}/replay-receipt/
           if-no-files-found: error
           retention-days: 90
@@ -458,7 +494,7 @@ jobs:
       - name: Upload one-click USB installer image
         uses: actions/upload-artifact@v4
         with:
-          name: mipad2-7215-usb-preview-not-for-production
+          name: mipad2-7215-usb-preview-not-for-production${{ needs.kernel.outputs.artifact_suffix }}
           path: |
             dist/*.img.xz
             dist/*.img.xz.sha256
@@ -469,7 +505,7 @@ jobs:
       - name: Upload ready-to-run one-click flash package
         uses: actions/upload-artifact@v4
         with:
-          name: mipad2-7215-dnx-preview-not-for-production
+          name: mipad2-7215-dnx-preview-not-for-production${{ needs.kernel.outputs.artifact_suffix }}
           path: work/dnx-package/
           if-no-files-found: error
           compression-level: 6

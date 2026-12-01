@@ -7,17 +7,23 @@ manifest=$(realpath -e -- "$1")
 source=$2
 sha=$3
 out=$(realpath -e -- "$4")
+profile=${5:-r32}
+case "$profile" in r32|r33) ;; *) exit 2 ;; esac
+release="7.2.15-mipad2-integrated-$profile"
+prefix=${profile^^}
 test -z "$(find "$out" -mindepth 1 -maxdepth 1 -print -quit)"
 scripts=$(cd -- "$(dirname -- "$0")" && pwd)
 scratch=$(mktemp -d "$out/fixture.XXXXXXXX")
 trap 'rc=$?; printf "%s\n" "$rc" > "$out/exit-status"; exit "$rc"' EXIT
 tree="$scratch/tree"
-python3 -B "$scripts/prepare_r32_package_vm.py" "$manifest" "$source" "$sha" "$tree" |
+python3 -B "$scripts/prepare_r32_package_vm.py" "$manifest" "$source" "$sha" "$tree" --profile "$profile" |
     tee "$out/input.txt"
 
 root="$tree/guest"
 cd -- "$scratch"
 mkdir -p "$root"/{usr/bin,proc,sys,dev}
+printf '%s\n' "$release" > "$root/expected-release"
+printf '%s\n' "$prefix" > "$root/proof-prefix"
 install -m0755 "$(command -v busybox)" "$root/usr/bin/busybox"
 kmod=$(command -v kmod)
 install -m0755 "$kmod" "$root/usr/bin/kmod"
@@ -34,14 +40,15 @@ cat > "$root/init" <<'GUEST'
 #!/usr/bin/busybox sh
 set -eu
 bb=/usr/bin/busybox
-trap 'rc=$?; echo "R32_FAILURE=$rc"; "$bb" poweroff -f' EXIT
+proof=$("$bb" cat /proof-prefix)
+trap 'rc=$?; echo "${proof}_FAILURE=$rc"; "$bb" poweroff -f' EXIT
 "$bb" mount -t proc proc /proc
 "$bb" mount -t sysfs sysfs /sys
 "$bb" mount -t devtmpfs devtmpfs /dev
 release=$("$bb" uname -r)
-test "$release" = 7.2.15-mipad2-integrated-r32
+test "$release" = "$("$bb" cat /expected-release)"
 test "$("$bb" cat /sys/module/module/parameters/sig_enforce)" = Y
-echo "R32_KERNEL=$release"
+echo "${proof}_KERNEL=$release"
 trace=/sys/kernel/tracing
 "$bb" mount -t tracefs tracefs "$trace"
 event=events/pmc_atom/pmc_atom_s2idle
@@ -49,39 +56,39 @@ test "$("$bb" cat "$trace/$event/enable")" = 0
 for col in func_dis func_dis_2 d3_sts_0 d3_sts_1 pss forced_clks; do
     "$bb" grep -Eq "field:[^;]*[[:space:]]$col;.*size:4;.*signed:0;" "$trace/$event/format"
 done
-echo R32_PMC_DEFAULT_OFF=1
+echo ${proof}_PMC_DEFAULT_OFF=1
 if /usr/bin/insmod /unsigned-erofs.ko >/unsigned-message 2>&1; then
-    echo R32_UNSIGNED_UNEXPECTEDLY_LOADED=1
+    echo ${proof}_UNSIGNED_UNEXPECTEDLY_LOADED=1
     exit 13
 fi
 "$bb" cat /unsigned-message
 "$bb" grep -Eq 'Required key not available|Key was rejected by service' /unsigned-message
-echo R32_UNSIGNED_REJECTED=1
+echo ${proof}_UNSIGNED_REJECTED=1
 /usr/bin/depmod -a "$release"
 for n in erofs intel-chtwc-adc intel_pmic_chtwc_thermal nft_nat nft_masq nft_chain_nat \
          ov5693 t4ka3 atomisp dw9719 snd_soc_rt5659; do
-    echo "R32_LOADING=$n"
+    echo "${proof}_LOADING=$n"
     /usr/bin/modprobe "$n"
     registered=$("$bb" printf '%s' "$n" | "$bb" tr '-' '_')
     "$bb" grep -q "^$registered " /proc/modules
 done
-echo R32_SIGNED_MODULE_LOADS=11
-echo R32_VM_PASS=1
+echo ${proof}_SIGNED_MODULE_LOADS=11
+echo ${proof}_VM_PASS=1
 trap - EXIT
 exec "$bb" poweroff -f
 GUEST
 chmod 0755 "$root/init"
 (cd "$root"; find . -print0 | sort -z | cpio --quiet -o --null -H newc --owner=0:0 | gzip -1) > initrd
 
-cat > grub.cfg <<'GRUB'
+cat > grub.cfg <<GRUB
 insmod serial
 serial --unit=0 --speed=115200
 terminal_input serial
 terminal_output serial
 search --no-floppy --file --set=root /r32-package-fixture
 set timeout=0
-menuentry 'Mi Pad 2 R32 package smoke (no live disk)' {
-    echo R32_UEFI_GRUB_SELECTED=1
+menuentry 'Mi Pad 2 $prefix package smoke (no live disk)' {
+    echo ${prefix}_UEFI_GRUB_SELECTED=1
     linux /vmlinuz console=ttyS0,115200 module.sig_enforce=1 panic=-1 loglevel=5
     initrd /initrd
 }
@@ -107,9 +114,9 @@ timeout 155s qemu-system-x86_64 \
     -drive if=pflash,format=raw,file=vars.fd -drive if=ide,index=0,format=raw,file=vm.raw \
     < /dev/null > "$out/guest.serial.log" 2>&1
 sed -E $'s/\x1b\\[[0-?]*[ -/]*[@-~]//g' "$out/guest.serial.log" | tr -d '\r' > "$out/guest.clean.log"
-for entry in R32_UEFI_GRUB_SELECTED=1 R32_KERNEL=7.2.15-mipad2-integrated-r32 \
-    R32_PMC_DEFAULT_OFF=1 R32_UNSIGNED_REJECTED=1 R32_SIGNED_MODULE_LOADS=11 R32_VM_PASS=1; do
-    grep -Fxq "$entry" "$out/guest.clean.log"
+for entry in UEFI_GRUB_SELECTED=1 "KERNEL=$release" \
+    PMC_DEFAULT_OFF=1 UNSIGNED_REJECTED=1 SIGNED_MODULE_LOADS=11 VM_PASS=1; do
+    grep -Fxq "${prefix}_$entry" "$out/guest.clean.log"
 done
-if grep -Eq 'R32_(FAILURE|UNSIGNED_UNEXPECTEDLY_LOADED)=' "$out/guest.clean.log"; then exit 18; fi
-printf 'PASS: exact R32 ALPM image booted through isolated UEFI; unsigned control rejected\n' | tee "$out/result.txt"
+if grep -Eq "${prefix}_(FAILURE|UNSIGNED_UNEXPECTEDLY_LOADED)=" "$out/guest.clean.log"; then exit 18; fi
+printf 'PASS: exact %s ALPM image booted through isolated UEFI; unsigned control rejected\n' "$prefix" | tee "$out/result.txt"

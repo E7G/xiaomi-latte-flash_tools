@@ -1,4 +1,4 @@
-name: Boot exact 7.2.15 R32 USB preview to userspace
+name: Boot exact 7.2.15 USB preview to userspace
 
 on:
   push:
@@ -8,16 +8,27 @@ on:
       - 'scripts/boot_r32_usb_preview_vm.sh'
       - 'scripts/instrument_r32_usb_menu.py'
       - 'tests/test_r32_usb_vm_menu.py'
+      - 'scripts/select_mipad2_preview_vm.py'
+      - 'scripts/resolve_mipad2_preview_vm.sh'
   workflow_dispatch:
+    inputs:
+      kernel_profile:
+        type: choice
+        options: [r32, r33]
+        default: r32
+      producer_run:
+        description: R33 image build run ID; leave blank for retained R32
+        type: string
+      producer_sha:
+        description: R33 exact Flash Tools workflow source SHA
+        type: string
+      artifact_sha256:
+        description: R33 independently supplied package or USB SHA-256
+        type: string
 
 permissions:
   actions: read
   contents: read
-
-env:
-  INPUT_RUN: '46122185819'
-  INPUT_COMMIT: 76934be708fb83bd266fe2a99db01f168649cc88
-  USB_XZ_SHA256: 'c6f06a54c2d3482de4b671f37e64eb5a41648addb5b299586410f0332ddc5c88'
 
 jobs:
   usb-rootfs:
@@ -27,19 +38,15 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Verify the exact successful USB publish step
+      - name: Verify the exact successful image producer
+        id: input
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          [[ "$USB_XZ_SHA256" =~ ^[a-f0-9]{64}$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$INPUT_RUN" |
-            jq -e --arg sha "$INPUT_COMMIT" '
-              .head_sha == $sha and .path == ".github/workflows/build-dnx.yml"'
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$INPUT_RUN/jobs" |
-            jq -e '[.jobs[] | select(.name == "dnx") |
-              .steps[] | select(.name == "Upload one-click USB installer image" and
-              .status == "completed" and .conclusion == "success")] | length == 1'
+          INPUT_PROFILE: ${{ inputs.kernel_profile || 'r32' }}
+          INPUT_RUN_ID: ${{ inputs.producer_run }}
+          INPUT_PRODUCER_SHA: ${{ inputs.producer_sha }}
+          INPUT_ARTIFACT_SHA: ${{ inputs.artifact_sha256 }}
+        run: bash scripts/resolve_mipad2_preview_vm.sh usb
       - name: Install isolated EFI boot-test tools
         run: |
           apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
@@ -51,10 +58,13 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ env.INPUT_RUN }}
-          name: mipad2-7215-usb-preview-not-for-production
+          run-id: ${{ steps.input.outputs.run }}
+          name: ${{ steps.input.outputs.artifact }}
           path: ${{ runner.temp }}/usb-input
       - name: Boot one disposable copy with no real eMMC or network
+        env:
+          USB_XZ_SHA256: ${{ steps.input.outputs.sha256 }}
+          PREVIEW_PROFILE: ${{ steps.input.outputs.profile }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -63,11 +73,11 @@ jobs:
           image=${images[0]}
           grep -Fxq "$USB_XZ_SHA256  $(basename "$image")" "$image.sha256"
           mkdir "$RUNNER_TEMP/usb-proof"
-          bash scripts/boot_r32_usb_preview_vm.sh "$image" "$USB_XZ_SHA256" "$RUNNER_TEMP/usb-proof"
+          bash scripts/boot_r32_usb_preview_vm.sh "$image" "$USB_XZ_SHA256" "$RUNNER_TEMP/usb-proof" "$PREVIEW_PROFILE"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: mipad2-7215-usb-rootfs-vm-receipt
+          name: ${{ steps.input.outputs.receipt }}
           path: |
             ${{ runner.temp }}/usb-proof/*.txt
             ${{ runner.temp }}/usb-proof/*.log
