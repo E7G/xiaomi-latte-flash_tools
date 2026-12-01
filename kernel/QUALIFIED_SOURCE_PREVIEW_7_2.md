@@ -224,3 +224,12 @@ previous trial, so those modules must not be substituted for one another.
 No slot is installed or armed by this workflow. A physical test still needs
 an independently generated initramfs matching the tablet and one-shot
 rollback validation. The existing LPAT31 default is not changed.
+
+The same job also reads the emitted tar back without unpacking it. This
+independent check rejects unexpected or duplicate paths and verifies each
+member against the manifest, the exact R33 identity and the independently
+supplied package digest. It publishes verified-payload.json beside
+SHA256SUMS. Run the same read-only check on a downloaded tar:
+
+    python3 scripts/verify_mipad2_trial_bundle.py mipad2-r33-kernel-trial.tar \
+      --archive-sha256 <trial-archive-digest> --package-sha256 <verified-ALPM-digest>

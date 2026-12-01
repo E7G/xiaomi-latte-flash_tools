@@ -81,6 +81,9 @@ jobs:
             "$PACKAGE_SHA256" "$RUNNER_TEMP/package-proof" \
             "$out/mipad2-r33-kernel-trial.tar" > SHA256SUMS
           sha256sum -c SHA256SUMS
+          python3 -B "$GITHUB_WORKSPACE/scripts/verify_mipad2_trial_bundle.py" \
+            mipad2-r33-kernel-trial.tar --archive-sha256 "$(cut -d' ' -f1 SHA256SUMS)" \
+            --package-sha256 "$PACKAGE_SHA256" > verified-payload.json
       - name: Publish the inert R33 kernel trial payload
         if: steps.input.outputs.profile == 'r33'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

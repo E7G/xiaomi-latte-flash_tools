@@ -16,6 +16,7 @@ on:
       - tests/test_r32_usb_vm_menu.py
       - tests/test_mipad2_trial_bundle.py
       - scripts/export_mipad2_trial_bundle.py
+      - scripts/verify_mipad2_trial_bundle.py
       - device_files/mipad2-kernel-install
       - device_files/kernel.hook
       - device_files/kernel-preflight.hook

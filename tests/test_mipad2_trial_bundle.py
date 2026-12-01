@@ -16,6 +16,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from export_mipad2_trial_bundle import export
 from select_mipad2_image_kernel import select
+from verify_mipad2_trial_bundle import verify as verify_trial
 
 SOURCE=select("r33")["source_commit"]
 RELEASE=select("r33")["kernelrelease"]
@@ -96,6 +97,42 @@ class TrialBundleTest(unittest.TestCase):
                 self.assertEqual(hashlib.sha256(archive.extractfile(name).read()).hexdigest(),digest)
         with self.assertRaisesRegex(ValueError,"already exists"):
             self.run_export()
+
+    def test_readback_fails_closed_on_changed_bytes_or_non_payload(self):
+        self.run_export()
+        trial_pin=hashlib.sha256(self.out.read_bytes()).hexdigest()
+        result=verify_trial(self.out,trial_pin,PIN)
+        self.assertEqual(result["kernel_sha256"],hashlib.sha256(IMAGE).hexdigest())
+        self.assertEqual(result["verified_files"],42)
+        with self.assertRaisesRegex(ValueError,"trial archive digest"):
+            verify_trial(self.out,"a"*64,PIN)
+        with self.assertRaisesRegex(ValueError,"trial provenance"):
+            verify_trial(self.out,trial_pin,"a"*64)
+
+        for name, mode, error in (
+                ("kernel/config", "tamper", "member digest mismatch"),
+                ("kernel/config", "duplicates", "unexpected or duplicate"),
+                ("boot/efi", "extra", "unexpected or duplicate"),
+                ("kernel/config", "symlink", "invalid trial member"),
+                ("kernel/../config", "extra", "invalid trial member")):
+            with self.subTest(name=name, mode=mode):
+                bad=self.root/"modified.tar"
+                with tarfile.open(self.out) as inp, tarfile.open(bad,"w") as out:
+                    for item in inp:
+                        if item.name==name and mode=="tamper":
+                            item.size=3
+                            out.addfile(item,io.BytesIO(b"bad"))
+                        elif item.name==name and mode=="symlink":
+                            item.type=tarfile.SYMTYPE
+                            item.linkname="vmlinuz"
+                            item.size=0
+                            out.addfile(item)
+                        else:
+                            out.addfile(item,inp.extractfile(item))
+                    if mode in {"duplicates","extra"}:
+                        out.addfile(tarfile.TarInfo(name))
+                with self.assertRaisesRegex(ValueError,error):
+                    verify_trial(bad,hashlib.sha256(bad.read_bytes()).hexdigest(),PIN)
 
     def test_rejects_missing_proof_mismatch_and_wrong_alpm_release(self):
         for change,error in ((dict(status="1"),"did not pass"),
