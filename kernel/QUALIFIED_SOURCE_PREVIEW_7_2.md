@@ -267,12 +267,38 @@ above rebuild from the source and toolchain pins, not from those expired
 binary artifacts. Rebuilt image hashes can differ for the reasons in
 the build boundary.
 
-### Current upgrade limitation
+### Existing R32/R33 images: initramfs preset migration
 
-USB preview boot is not evidence for an in-place kernel upgrade. A
-disposable Arch ALPM transaction using the exact R32 and R33 packages
-above removed the R32 kernel path, but the stock generated
-`linux-latte-integrated-7-2.preset` still referenced it. Do not treat R33
-as an in-place upgrade for an existing R32 image. A fix must keep local
-preset customizations and the separate EFI signing flow intact, then
-pass a real ALPM upgrade with initramfs regeneration before rollout.
+The published R32 and R33 images used a release-specific kernel filename
+in their generated `linux-latte-integrated-7-2.preset`. An in-place R32
+to R33 ALPM transaction removes that filename. A preview USB boot only
+tests the newly built image, not this upgrade path.
+
+New source-profile builds instead read the installed package's
+`/usr/share/doc/linux-latte-integrated-7-2/kernel-release` receipt, which
+changes with the package in the same transaction as the modules. The
+preset uses the validated release string rather than a path: mkinitcpio
+resolves the modules without copying a kernel to the ESP or replacing
+the dedicated EFI signing hook. Missing or inconsistent provenance does
+not fall back to the running kernel. Other package bases, including the
+independent LPAT31, retain their existing presets.
+
+For a previously built R32/R33 image using the exact stock assignment,
+from the updated Flash Tools checkout run, **before** changing packages:
+
+    python3 scripts/migrate_mipad2_source_preset.py --check
+    sudo python3 scripts/migrate_mipad2_source_preset.py
+
+The second command atomically replaces only the stock assignment, not
+your default/fallback options, custom kernel paths or other presets.
+It does not install a package, rebuild an initramfs or change the ESP,
+firmware or GRUB. If an install has already lost its old kernel or uses
+a customized assignment, the migration does not guess a replacement.
+The existing boot-space and Secure Boot preflight still applies.
+
+An isolated ALPM upgrade using the exact R32 and R33 packages above was
+tested with Arch mkinitcpio 42.2. Its normal transaction hook rebuilt
+both initramfs images for R33. Each contained the byte-identical R33
+signed EROFS module and no R32 module paths. The separate ESP kernel
+pathname was held as an unchanged sentinel; no physical firmware,
+device storage or platform signing key was used.
