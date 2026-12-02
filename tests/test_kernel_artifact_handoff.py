@@ -383,6 +383,62 @@ curl() {
                         self.assertNotEqual(result.returncode,0)
                         self.assertFalse(output.exists())
 
+    @unittest.skipUnless(shutil.which('jq'), 'jq required for R36 package proof validation')
+    def test_retained_r36_requires_exact_completed_package_and_separate_uefi(self):
+        import yaml
+        workflow = yaml.safe_load((REPO / '.github/workflows/build-dnx.yml').read_text())
+        steps = workflow['jobs']['kernel']['steps']
+        env_pins = workflow['env']
+        old = next(x for x in steps if x.get('name') == 'Validate the exact retained R36 producer and independent UEFI')
+        verify = next(x for x in steps if x.get('id') == 'kernel-artifact')
+        compile_step = next(x for x in steps if x.get('name') == 'Build optimized linux_latte package with the pinned Arch SDK')
+        self.assertEqual(old['if'], 'inputs.reuse_verified_r36_kernel')
+        self.assertIn('!inputs.reuse_verified_r36_kernel', compile_step['if'])
+        self.assertIn('artifact_sha="$R36_REUSE_PACKAGE_SHA256"', verify['run'])
+        self.assertEqual(env_pins['R36_REUSE_PACKAGE_SHA256'],
+                         '6a348bc686ef108f5ece6699a555eb87f194e5b3bb027c1ad14474ac13a4b815')
+        step_resolve = next(x for x in steps if x.get('id') == 'kernel-source')
+        for profile, r32 in (('r32', 'false'), ('r34', 'false'), ('r36', 'true')):
+            env = dict(os.environ, REQUESTED_KERNEL_PROFILE=profile, REUSE_VERIFIED_R32_KERNEL=r32,
+                       REUSE_VERIFIED_R36_KERNEL='true', REQUESTED_KERNEL_COMMIT='')
+            msg = subprocess.run(['bash', '-c', step_resolve['run']], cwd=REPO, env=env, text=True, capture_output=True)
+            self.assertNotEqual(msg.returncode, 0)
+            self.assertIn('Retained R36 is only available for the R36 profile', msg.stderr)
+        common = dict(head_sha=env_pins['R36_REUSE_WORKFLOW_SHA'], event='workflow_dispatch', status='completed')
+        producer = dict(common, path='.github/workflows/build-dnx.yml', conclusion='failure',
+                        display_title='Mi Pad 2 7.2.15 r36 USB and DNX preview')
+        guest = dict(common, path='.github/workflows/mipad2-72-r32-package-vm.yml', conclusion='success')
+        kernel = dict(name='kernel', status='completed', conclusion='success',
+                     steps=[dict(name='Upload kernel package for DNX job', conclusion='success')])
+        stub = r"""
+gh() {
+    test "$1" == api || return 8
+    case "$2" in
+        */"$R36_REUSE_RUN"/jobs) printf '%s\n' "$JOBS_META" ;;
+        */"$R36_REUSE_RUN") printf '%s\n' "$PRODUCER_META" ;;
+        */"$R36_REUSE_UEFI_RUN") printf '%s\n' "$UEFI_META" ;;
+        *) return 9 ;;
+    esac
+}
+"""
+        cases = [
+            (producer, kernel, guest, True),
+            (dict(producer, head_sha='0'*40), kernel, guest, False),
+            (dict(producer, status='in_progress'), kernel, guest, False),
+            (producer, dict(kernel, conclusion='failure'), guest, False),
+            (producer, dict(kernel, steps=[]), guest, False),
+            (producer, kernel, dict(guest, conclusion='failure'), False),
+            (producer, kernel, dict(guest, path=producer["path"]), False),
+        ]
+        for i, (pm, km, vm, ok) in enumerate(cases):
+            with self.subTest(case=i):
+                env = dict(os.environ, **{k: str(v) for k, v in env_pins.items()},
+                           GITHUB_REPOSITORY='E7G/xiaomi-latte-flash_tools', PRODUCER_META=json.dumps(pm),
+                           JOBS_META=json.dumps(dict(jobs=[km])), UEFI_META=json.dumps(vm))
+                result = subprocess.run(['bash', '-c', stub + '\n' + old['run']], cwd=REPO,
+                                        env=env, text=True, capture_output=True)
+                self.assertEqual(result.returncode == 0, ok, result.stderr)
+
     def prepare_shell(self):
         self.record();scripts=self.root/'scripts';scripts.mkdir();out=self.root/'kernel-output';out.mkdir()
         for name in ['resolve_kernel_artifact.py','package_integrated_kernel.py','preflight_integrated_kernel_package.py','stage_kernel_support.py','build_dnx_package.sh']:

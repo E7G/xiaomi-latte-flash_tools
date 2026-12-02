@@ -18,6 +18,10 @@ on:
         description: 'Reuse the exact VM-qualified R32 package for userspace-only changes'
         type: boolean
         default: false
+      reuse_verified_r36_kernel:
+        description: 'Reuse the exact VM-qualified R36 package for userspace-only changes'
+        type: boolean
+        default: false
 
 permissions:
   actions: read
@@ -37,6 +41,10 @@ env:
   R32_REUSE_RUN: '46117291288'
   R32_REUSE_WORKFLOW_SHA: 12917a10afa37dbb9e041f7d8316cf008a4f15e5
   R32_REUSE_PACKAGE_SHA256: d7e2791f5e1d5c449213ecbe4ebd5629da4181c45e0cfddcc908b3024da40b47
+  R36_REUSE_RUN: '46915740282'
+  R36_REUSE_WORKFLOW_SHA: 0c4e0dd5e293738ce3a34332d67724bd36bf7ac2
+  R36_REUSE_UEFI_RUN: '46924244051'
+  R36_REUSE_PACKAGE_SHA256: 6a348bc686ef108f5ece6699a555eb87f194e5b3bb027c1ad14474ac13a4b815
 
 jobs:
   kernel:
@@ -61,9 +69,15 @@ jobs:
           REQUESTED_KERNEL_PROFILE: ${{ inputs.kernel_profile }}
           REQUESTED_KERNEL_COMMIT: ${{ inputs.kernel_commit }}
           REUSE_VERIFIED_R32_KERNEL: ${{ inputs.reuse_verified_r32_kernel }}
+          REUSE_VERIFIED_R36_KERNEL: ${{ inputs.reuse_verified_r36_kernel }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          if [[ "${REUSE_VERIFIED_R36_KERNEL:-false}" == true &&
+                ( "$REQUESTED_KERNEL_PROFILE" != r36 || "$REUSE_VERIFIED_R32_KERNEL" == true ) ]]; then
+            echo 'Retained R36 is only available for the R36 profile without R32 reuse' >&2
+            exit 1
+          fi
           pins="$(python3 scripts/select_mipad2_image_kernel.py \
             --profile="$REQUESTED_KERNEL_PROFILE" --commit="$REQUESTED_KERNEL_COMMIT" \
             --reuse-r32="$REUSE_VERIFIED_R32_KERNEL")"
@@ -106,7 +120,7 @@ jobs:
             python3 -m unittest discover -s tests -v
 
       - name: Build optimized linux_latte package with the pinned Arch SDK
-        if: ${{ !inputs.reuse_verified_r32_kernel }}
+        if: ${{ !inputs.reuse_verified_r32_kernel && !inputs.reuse_verified_r36_kernel }}
         env:
           KERNEL_COMMIT: ${{ steps.kernel-source.outputs.commit }}
           KERNEL_REF: ${{ steps.kernel-source.outputs.source_ref }}
@@ -146,11 +160,45 @@ jobs:
           name: xiaomi-latte-cachyos-kernel
           path: kernel-output
 
+      - name: Validate the exact retained R36 producer and independent UEFI
+        if: inputs.reuse_verified_r36_kernel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          parent="repos/$GITHUB_REPOSITORY/actions/runs"
+          gh api "$parent/$R36_REUSE_RUN" |
+            jq -e --arg sha "$R36_REUSE_WORKFLOW_SHA" '
+              .head_sha == $sha and .path == ".github/workflows/build-dnx.yml" and
+              .event == "workflow_dispatch" and
+              .display_title == "Mi Pad 2 7.2.15 r36 USB and DNX preview" and
+              .status == "completed" and .conclusion == "failure"'
+          # The R36 producer passed its kernel job but stopped at the downstream
+          # OSK verification step. Reuse only the package that the UEFI job booted.
+          gh api "$parent/$R36_REUSE_RUN/jobs" |
+            jq -e '[.jobs[] | select(.name == "kernel" and .status == "completed" and
+                    .conclusion == "success" and
+                    any(.steps[]; .name == "Upload kernel package for DNX job" and
+                        .conclusion == "success"))] | length == 1'
+          gh api "$parent/$R36_REUSE_UEFI_RUN" |
+            jq -e --arg sha "$R36_REUSE_WORKFLOW_SHA" '
+              .head_sha == $sha and .path == ".github/workflows/mipad2-72-r32-package-vm.yml" and
+              .event == "workflow_dispatch" and .status == "completed" and .conclusion == "success"'
+
+      - uses: actions/download-artifact@v4
+        if: inputs.reuse_verified_r36_kernel
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.R36_REUSE_RUN }}
+          name: xiaomi-latte-cachyos-kernel
+          path: kernel-output
+
       - name: Verify kernel package
         id: kernel-artifact
         env:
           EXPECTED_KERNEL_SOURCE_COMMIT: ${{ steps.kernel-source.outputs.commit }}
           REUSE_VERIFIED_R32_KERNEL: ${{ inputs.reuse_verified_r32_kernel }}
+          REUSE_VERIFIED_R36_KERNEL: ${{ inputs.reuse_verified_r36_kernel }}
           EXPECTED_KERNEL_RELEASE: ${{ steps.kernel-source.outputs.kernelrelease }}
         run: |
           set -euo pipefail
@@ -159,6 +207,9 @@ jobs:
           if [[ "$REUSE_VERIFIED_R32_KERNEL" == true ]]; then
             [[ "$artifact_sha" == "$R32_REUSE_PACKAGE_SHA256" ]] || { echo 'Retained R32 digest does not match the VM-qualified package' >&2; exit 1; }
             artifact_sha="$R32_REUSE_PACKAGE_SHA256"
+          elif [[ "$REUSE_VERIFIED_R36_KERNEL" == true ]]; then
+            [[ "$artifact_sha" == "$R36_REUSE_PACKAGE_SHA256" ]] || { echo 'Retained R36 digest does not match the UEFI-qualified package' >&2; exit 1; }
+            artifact_sha="$R36_REUSE_PACKAGE_SHA256"
           fi
           python3 scripts/resolve_kernel_artifact.py verify \
             --manifest kernel-output/kernel-artifact.json \

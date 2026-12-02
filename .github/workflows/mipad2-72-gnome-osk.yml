@@ -1,8 +1,14 @@
 name: Verify GNOME 51 compact OSK with the real Arch package
 
 on:
+  pull_request:
+    branches: [codex/mipad2-7.2-integrated]
+    paths:
+      - 'device_files/mipad2-gnome-osk-patch'
+      - 'tests/test_mipad2_gnome_osk.py'
+      - '.github/workflows/mipad2-72-gnome-osk.yml'
   push:
-    branches: [codex/mipad2-72-qualified-image-preview]
+    branches: [codex/mipad2-7.2-integrated, codex/mipad2-72-qualified-image-preview]
     paths:
       - 'device_files/mipad2-gnome-osk-patch'
       - 'tests/test_mipad2_gnome_osk.py'
@@ -15,6 +21,13 @@ jobs:
   gresource:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    strategy:
+      matrix:
+        include:
+          - version: '51.1'
+            package_sha256: c0e8e344a1543dd576a44ec00b47762921bb30bb510f05d481e667d0e93cc4df
+          - version: '51.2'
+            package_sha256: 69a674a2b8a603664e2c3300e3187c103469d111c58c002c7f997e123fc9b7cd
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -25,6 +38,9 @@ jobs:
           sudo apt-get "${apt_sources[@]}" update
           sudo apt-get "${apt_sources[@]}" install -y python3-gi libglib2.0-dev-bin zstd
       - name: Fetch the exact stock package and exercise the helper on copies
+        env:
+          GNOME_STOCK: ${{ matrix.version }}
+          GNOME_PACKAGE_SHA256: ${{ matrix.package_sha256 }}
         run: |
           set -euo pipefail
           fixture="$RUNNER_TEMP/arch-gnome51-stock"
@@ -33,11 +49,12 @@ jobs:
           # Locally verified Arch signer 83BC8889351B5DEBBB68416EB8AC08600F108CDF.
           curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
             --connect-timeout 20 --max-time 120 --retry 3 --output "$zip" \
-            'https://archive.archlinux.org/packages/g/gnome-shell/gnome-shell-1%3A51.1-1-x86_64.pkg.tar.zst'
-          printf '%s  %s\n' 'c0e8e344a1543dd576a44ec00b47762921bb30bb510f05d481e667d0e93cc4df' "$zip" | sha256sum -c -
-          tar --zstd -xOf "$zip" .PKGINFO | grep -Fx 'pkgver = 1:51.1-1'
+            "https://archive.archlinux.org/packages/g/gnome-shell/gnome-shell-1%3A${GNOME_STOCK}-1-x86_64.pkg.tar.zst"
+          printf '%s  %s\n' "$GNOME_PACKAGE_SHA256" "$zip" | sha256sum -c -
+          tar --zstd -xOf "$zip" .PKGINFO | grep -Fx "pkgver = 1:${GNOME_STOCK}-1"
           for name in gnome-shell-osk-layouts.gresource gnome-shell-theme.gresource; do
             tar --zstd -xOf "$zip" "usr/share/gnome-shell/$name" > "$fixture/$name"
           done
-          MIPAD2_GNOME51_STOCK="$fixture" /usr/bin/python3 -B tests/test_mipad2_gnome_osk.py
-          MIPAD2_GNOME51_STOCK="$fixture" /usr/bin/python3 -B -O tests/test_mipad2_gnome_osk.py
+          export MIPAD2_GNOME51_VERSION="$GNOME_STOCK" MIPAD2_GNOME51_STOCK="$fixture"
+          /usr/bin/python3 -B tests/test_mipad2_gnome_osk.py
+          /usr/bin/python3 -B -O tests/test_mipad2_gnome_osk.py
