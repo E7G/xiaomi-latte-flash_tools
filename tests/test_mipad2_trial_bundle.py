@@ -148,9 +148,36 @@ class TrialBundleTest(unittest.TestCase):
         self.info["kernelrelease"]=select("r32")["kernelrelease"]
         with self.assertRaisesRegex(ValueError,"R33 source package|r33 source package"):
             self.run_export()
-        with self.assertRaisesRegex(ValueError,"exact consolidated"):
+        with self.assertRaisesRegex(ValueError,"exact R33 trial source"):
             self.run_export(source=select("r32")["source_commit"])
         self.assertFalse(self.out.exists())
+
+    def test_r34_payload_does_not_relabel_an_r33_receipt_or_archive(self):
+        profile = "r34"
+        pin = select(profile)
+        self.write_package()
+        with self.assertRaisesRegex(ValueError, "expected a r34 VM"):
+            export(self.manifest, pin["source_commit"], PIN, self.proof, self.out, profile)
+        self.assertFalse(self.out.exists())
+        release = pin["kernelrelease"]
+        self.files = {name.replace(RELEASE, release, 1): value for name, value in self.files.items()}
+        self.info["kernelrelease"] = release
+        self.write_package()
+        inputs = self.proof / "input.txt"
+        inputs.write_text(inputs.read_text().replace(RELEASE, release))
+        console = self.proof / "guest.clean.log"
+        console.write_text(console.read_text().replace(RELEASE, release).replace("R33_", "R34_"))
+        with patch("prepare_r32_package_vm.verify", return_value=self.info) as check, \
+             patch("prepare_r32_package_vm.digest", return_value=PIN), \
+             contextlib.redirect_stdout(io.StringIO()):
+            export(self.manifest, pin["source_commit"], PIN, self.proof, self.out, profile)
+            check.assert_called_once_with(self.manifest, None, pin["source_commit"], PIN)
+        digest = hashlib.sha256(self.out.read_bytes()).hexdigest()
+        self.assertEqual(verify_trial(self.out, digest, PIN, profile)["kernelrelease"], release)
+        with self.assertRaises(ValueError):
+            verify_trial(self.out, digest, PIN, "r33")
+        with self.assertRaises(ValueError):
+            verify_trial(self.out, digest, PIN, "r32")
 
     def test_refuses_path_traversal_under_module_tree(self):
         self.files[self.prefix+"kernel/../unexpected.ko.zst"]=b"Synthetic bad path"

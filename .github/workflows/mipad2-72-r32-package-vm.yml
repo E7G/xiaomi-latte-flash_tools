@@ -13,16 +13,16 @@ on:
     inputs:
       kernel_profile:
         type: choice
-        options: [r32, r33]
+        options: [r32, r33, r34]
         default: r32
       producer_run:
-        description: R33 image build run ID; leave blank for retained R32
+        description: Non-R32 image build run ID; leave blank for retained R32
         type: string
       producer_sha:
-        description: R33 exact Flash Tools workflow source SHA
+        description: Non-R32 exact Flash Tools workflow source SHA
         type: string
       artifact_sha256:
-        description: R33 independently supplied package or USB SHA-256
+        description: Non-R32 independently supplied package or USB SHA-256
         type: string
 
 permissions:
@@ -67,29 +67,31 @@ jobs:
           mkdir "$RUNNER_TEMP/package-proof"
           bash scripts/boot_r32_package_vm.sh "$RUNNER_TEMP/package-input/kernel-artifact.json" \
             "$PACKAGE_SOURCE" "$PACKAGE_SHA256" "$RUNNER_TEMP/package-proof" "$PREVIEW_PROFILE"
-      - name: Export only the independently booted R33 kernel and module tree
-        if: steps.input.outputs.profile == 'r33'
+      - name: Export only the independently booted trial kernel and module tree
+        if: steps.input.outputs.profile == 'r33' || steps.input.outputs.profile == 'r34'
         env:
+          PREVIEW_PROFILE: ${{ steps.input.outputs.profile }}
           PACKAGE_SOURCE: ${{ steps.input.outputs.source }}
           PACKAGE_SHA256: ${{ steps.input.outputs.sha256 }}
         run: |
-          out="$RUNNER_TEMP/r33-trial"
+          out="$RUNNER_TEMP/kernel-trial"
+          tar="mipad2-$PREVIEW_PROFILE-kernel-trial.tar"
           mkdir "$out"
           cd "$out"
           python3 -B "$GITHUB_WORKSPACE/scripts/export_mipad2_trial_bundle.py" \
             "$RUNNER_TEMP/package-input/kernel-artifact.json" "$PACKAGE_SOURCE" \
             "$PACKAGE_SHA256" "$RUNNER_TEMP/package-proof" \
-            "$out/mipad2-r33-kernel-trial.tar" > SHA256SUMS
+            "$tar" --profile "$PREVIEW_PROFILE" > SHA256SUMS
           sha256sum -c SHA256SUMS
           python3 -B "$GITHUB_WORKSPACE/scripts/verify_mipad2_trial_bundle.py" \
-            mipad2-r33-kernel-trial.tar --archive-sha256 "$(cut -d' ' -f1 SHA256SUMS)" \
+            "$tar" --profile "$PREVIEW_PROFILE" --archive-sha256 "$(cut -d' ' -f1 SHA256SUMS)" \
             --package-sha256 "$PACKAGE_SHA256" > verified-payload.json
-      - name: Publish the inert R33 kernel trial payload
-        if: steps.input.outputs.profile == 'r33'
+      - name: Publish the inert kernel trial payload
+        if: steps.input.outputs.profile == 'r33' || steps.input.outputs.profile == 'r34'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: mipad2-r33-kernel-trial-not-an-installer
-          path: ${{ runner.temp }}/r33-trial/
+          name: mipad2-${{ steps.input.outputs.profile }}-kernel-trial-not-an-installer
+          path: ${{ runner.temp }}/kernel-trial/
           if-no-files-found: error
           compression-level: 0
           retention-days: 30

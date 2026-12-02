@@ -14,16 +14,16 @@ on:
     inputs:
       kernel_profile:
         type: choice
-        options: [r32, r33]
+        options: [r32, r33, r34]
         default: r32
       producer_run:
-        description: R33 image build run ID; leave blank for retained R32
+        description: Non-R32 image build run ID; leave blank for retained R32
         type: string
       producer_sha:
-        description: R33 exact Flash Tools workflow source SHA
+        description: Non-R32 exact Flash Tools workflow source SHA
         type: string
       artifact_sha256:
-        description: R33 independently supplied package or USB SHA-256
+        description: Non-R32 independently supplied package or USB SHA-256
         type: string
 
 permissions:

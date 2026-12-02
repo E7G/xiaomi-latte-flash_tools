@@ -4,6 +4,8 @@ import re
 from pathlib import Path
 import sys
 
+from select_mipad2_image_kernel import select
+
 KERNEL = re.compile(r'^\s*(?:linux|linuxefi)\s+(?:"([^"]+)"|\'([^\']+)\'|(\S+))\s+')
 FLAGS = (
     "console=ttyS0,115200 loglevel=6 systemd.log_target=console "
@@ -13,8 +15,7 @@ FLAGS = (
 
 
 def instrument(raw, profile="r32"):
-    if profile not in {"r32", "r33"}:
-        raise ValueError("unknown diagnostic fixture profile")
+    select(profile)
     out = []
     found = 0
     for line in raw.splitlines():
@@ -47,10 +48,8 @@ def instrument(raw, profile="r32"):
 
 
 def boot_ok(serial, profile):
-    if profile not in {"r32", "r33"}:
-        raise ValueError("unknown diagnostic fixture profile")
+    release = select(profile)["kernelrelease"]
     serial = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", serial).replace("\r", "")
-    release = "7.2.15-mipad2-integrated-" + profile
     expected = re.escape(release)
     cmdline = re.search(r"Kernel command line:[^\n]*", serial)
     return (f"{profile.upper()}_USB_GRUB_ENTERED=1" in serial and

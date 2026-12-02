@@ -320,7 +320,7 @@ curl() {
     local url="${@: -1}" requested="${@: -1}"
     printf '%s\n' "$url" >> "$TRACE_PATH"
     case "$url" in
-      */actions/runs/46634490786|*/actions/runs/46755246015)
+      */actions/runs/*)
         jq -cn --arg commit "$FAKE_PROOF_SHA" --arg state "$FAKE_PROOF_STATE" \
           '{head_sha:$commit,path:".github/workflows/mipad2-72-release-config.yml",
             status:"completed",conclusion:$state}';;
@@ -333,7 +333,15 @@ curl() {
 '''
         old='603f99209cba3fc41e697890f980f68873f94c52'
         new='d7734a959ba853ddec3e05ec93af04c2383c9a87'
+        from select_mipad2_image_kernel import select
+        guard = select("r34")
+        guard_sha = guard["source_commit"]
+        guard_runs = ["actions/runs/" + n for n in guard["qualification_runs"]]
+        self.assertEqual(len(guard_runs), 2)
         cases=[
+            ('r34','','false',guard_sha,'success',guard_sha, [*guard_runs, 'commits/'+guard_sha]),
+            ('r34','','false',new,'success',None,guard_runs[:1]),
+            ('r34',guard_sha,'true',guard_sha,'success',None,[]),
             ('r32','','false',new,'success',old,['commits/'+old]),
             ('r32',old,'true',new,'success',old,['commits/'+old]),
             ('r33','','false',new,'success',new,
@@ -362,7 +370,7 @@ curl() {
                         exported=dict(line.split('=',1) for line in output.read_text().splitlines())
                         self.assertEqual(exported['commit'], expected)
                         self.assertEqual(exported['kernelrelease'],'7.2.15-mipad2-integrated-'+profile)
-                        self.assertEqual(exported['artifact_suffix'],'-r33' if profile=='r33' else '')
+                        self.assertEqual(exported['artifact_suffix'], '-' + profile if profile != 'r32' else '')
                     else:
                         self.assertNotEqual(result.returncode,0)
                         self.assertFalse(output.exists())

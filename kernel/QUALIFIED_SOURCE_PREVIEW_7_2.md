@@ -167,6 +167,11 @@ touch interaction remains unqualified.
 
 ## R33 consolidated-source preview (opt-in)
 
+**R33 is a VM/replay artifact only.** A physical one-shot reached Linux and
+panicked during the RT5659 ACPI lookup; LPAT31 recovered automatically.
+The fixed lookup is tracked in [Linux PR #111](https://github.com/E7G/linux_latte/pull/111).
+Do not boot or install R33 on a Mi Pad 2.
+
 After Linux PR #109, the consolidation is pinned at
 [d7734a959ba853ddec3e05ec93af04c2383c9a87](https://github.com/E7G/linux_latte/tree/mipad2-7.2.15-consolidated-20261202).
 The R33 profile requires the exact successful source
@@ -302,3 +307,25 @@ both initramfs images for R33. Each contained the byte-identical R33
 signed EROFS module and no R32 module paths. The separate ESP kernel
 pathname was held as an unchanged sentinel; no physical firmware,
 device storage or platform signing key was used.
+
+## R34: isolated recovery candidate
+
+R34 includes the RT5659 and TXN27520 ACPI companion guards from the
+[immutable 7.2 source](https://github.com/E7G/linux_latte/tree/mipad2-7.2.15-rt5659-acpi-guard-20261202).
+The producer requires the [full source build](https://github.com/E7G/linux_latte/actions/runs/46846158556)
+and [independent UEFI fallback](https://github.com/E7G/linux_latte/actions/runs/46850975620)
+proof of the same exact SHA before using that source. Use the existing
+workflow with `kernel_profile=r34`; R32 remains the default and both
+earlier profiles keep their replay provenance.
+
+R34 uses `7.2.15-mipad2-integrated-r34`, separate preview artifacts with
+`-r34` names, and a distinct inert kernel trial tar. Verification of
+R34 requires the R34 producer's exact commit, upload, digest, release and
+serial markers. An R33 receipt or tar cannot be relabeled as R34. Pass
+`--profile r34` when checking an R34 trial archive with
+`scripts/verify_mipad2_trial_bundle.py` and supply both trusted digests.
+
+Neither a successful build nor a VM boot qualifies R34 on hardware.
+Use an independent trial slot with verified GRUB readback and retain the
+existing LPAT31 default and recovery. No automatic device deployment is
+part of these workflows.
