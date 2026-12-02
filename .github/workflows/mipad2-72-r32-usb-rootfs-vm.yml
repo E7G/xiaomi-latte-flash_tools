@@ -14,7 +14,7 @@ on:
     inputs:
       kernel_profile:
         type: choice
-        options: [r32, r33, r34, r35]
+        options: [r32, r33, r34, r36]
         default: r32
       producer_run:
         description: Non-R32 image build run ID; leave blank for retained R32

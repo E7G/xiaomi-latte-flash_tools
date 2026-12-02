@@ -9,7 +9,7 @@ on:
         required: true
         type: choice
         default: r32
-        options: [r32, r33, r34, r35]
+        options: [r32, r33, r34, r36]
       kernel_commit:
         description: 'Optional full SHA assertion; must equal the selected profile'
         required: false

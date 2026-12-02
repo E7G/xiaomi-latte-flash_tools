@@ -179,17 +179,17 @@ class TrialBundleTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_trial(self.out, digest, PIN, "r32")
 
-    def test_r35_cannot_use_the_r34_source_or_release(self):
-        profile = "r35"
+    def test_r36_cannot_use_the_r34_source_or_release(self):
+        profile = "r36"
         pin = select(profile)
         predecessor = select("r34")
         self.files = {name.replace(RELEASE, predecessor["kernelrelease"], 1): value
                       for name, value in self.files.items()}
         self.info["kernelrelease"] = predecessor["kernelrelease"]
         self.write_package()
-        with self.assertRaisesRegex(ValueError, "exact R35 trial source"):
+        with self.assertRaisesRegex(ValueError, "exact R36 trial source"):
             export(self.manifest, predecessor["source_commit"], PIN, self.proof, self.out, profile)
-        with self.assertRaisesRegex(ValueError, "expected a r35 VM"):
+        with self.assertRaisesRegex(ValueError, "expected a r36 VM"):
             export(self.manifest, pin["source_commit"], PIN, self.proof, self.out, profile)
         self.assertFalse(self.out.exists())
 

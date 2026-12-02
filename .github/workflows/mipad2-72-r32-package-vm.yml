@@ -13,7 +13,7 @@ on:
     inputs:
       kernel_profile:
         type: choice
-        options: [r32, r33, r34, r35]
+        options: [r32, r33, r34, r36]
         default: r32
       producer_run:
         description: Non-R32 image build run ID; leave blank for retained R32
@@ -68,7 +68,7 @@ jobs:
           bash scripts/boot_r32_package_vm.sh "$RUNNER_TEMP/package-input/kernel-artifact.json" \
             "$PACKAGE_SOURCE" "$PACKAGE_SHA256" "$RUNNER_TEMP/package-proof" "$PREVIEW_PROFILE"
       - name: Export only the independently booted trial kernel and module tree
-        if: steps.input.outputs.profile == 'r33' || steps.input.outputs.profile == 'r34' || steps.input.outputs.profile == 'r35'
+        if: steps.input.outputs.profile == 'r33' || steps.input.outputs.profile == 'r34' || steps.input.outputs.profile == 'r36'
         env:
           PREVIEW_PROFILE: ${{ steps.input.outputs.profile }}
           PACKAGE_SOURCE: ${{ steps.input.outputs.source }}
@@ -87,7 +87,7 @@ jobs:
             "$tar" --profile "$PREVIEW_PROFILE" --archive-sha256 "$(cut -d' ' -f1 SHA256SUMS)" \
             --package-sha256 "$PACKAGE_SHA256" > verified-payload.json
       - name: Publish the inert kernel trial payload
-        if: steps.input.outputs.profile == 'r33' || steps.input.outputs.profile == 'r34' || steps.input.outputs.profile == 'r35'
+        if: steps.input.outputs.profile == 'r33' || steps.input.outputs.profile == 'r34' || steps.input.outputs.profile == 'r36'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mipad2-${{ steps.input.outputs.profile }}-kernel-trial-not-an-installer
