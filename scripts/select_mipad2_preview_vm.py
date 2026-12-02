@@ -18,9 +18,8 @@ def resolve(kind, profile, run="", producer_sha="", sha256=""):
     pin = select(profile)
     if kind not in R32:
         raise ValueError("expected a package or USB fixture")
-    if profile == "r32":
-        if any((run, producer_sha, sha256)):
-            raise ValueError("the R32 replay accepts only its retained inputs")
+    retained = profile == "r32" and not any((run, producer_sha, sha256))
+    if retained:
         run, producer_sha, sha256 = R32[kind]
     if not re.fullmatch(r"[1-9][0-9]{0,15}", run):
         raise ValueError("expected the full numeric image producer run ID")
@@ -37,6 +36,7 @@ def resolve(kind, profile, run="", producer_sha="", sha256=""):
         receipt = "mipad2-7215-usb-rootfs-vm-receipt" + pin["artifact_suffix"]
     return {
         "profile": profile, "run": run, "producer_sha": producer_sha,
+        "retained": "true" if retained else "false",
         "sha256": sha256, "source": pin["source_commit"],
         "release": pin["kernelrelease"], "artifact": artifact, "receipt": receipt,
     }

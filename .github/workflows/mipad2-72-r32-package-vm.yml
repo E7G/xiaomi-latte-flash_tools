@@ -1,14 +1,6 @@
 name: Boot exact Mi Pad 2 preview package in isolated UEFI
 
 on:
-  push:
-    branches: [codex/mipad2-72-qualified-image-preview]
-    paths:
-      - '.github/workflows/mipad2-72-r32-package-vm.yml'
-      - 'scripts/boot_r32_package_vm.sh'
-      - 'scripts/prepare_r32_package_vm.py'
-      - 'scripts/select_mipad2_preview_vm.py'
-      - 'scripts/resolve_mipad2_preview_vm.sh'
   workflow_dispatch:
     inputs:
       kernel_profile:
@@ -16,13 +8,13 @@ on:
         options: [r32, r33, r34, r36]
         default: r32
       producer_run:
-        description: Non-R32 image build run ID; leave blank for retained R32
+        description: Image build run ID; leave all three pins blank only for retained R32
         type: string
       producer_sha:
-        description: Non-R32 exact Flash Tools workflow source SHA
+        description: Exact Flash Tools workflow source SHA for an explicitly pinned run
         type: string
       artifact_sha256:
-        description: Non-R32 independently supplied package or USB SHA-256
+        description: Independently supplied package or USB SHA-256 for a pinned run
         type: string
 
 permissions:
