@@ -3,7 +3,7 @@
 import argparse
 import re
 
-from select_mipad2_image_kernel import select
+from select_mipad2_image_kernel import PROFILES, select
 
 
 R32 = {
@@ -45,7 +45,7 @@ def resolve(kind, profile, run="", producer_sha="", sha256=""):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kind", choices=R32)
-    parser.add_argument("--profile", required=True, choices=("r32", "r33"))
+    parser.add_argument("--profile", required=True, choices=PROFILES)
     parser.add_argument("--run", default="")
     parser.add_argument("--producer-sha", default="")
     parser.add_argument("--sha256", default="")

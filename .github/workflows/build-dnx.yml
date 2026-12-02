@@ -5,11 +5,11 @@ on:
   workflow_dispatch:
     inputs:
       kernel_profile:
-        description: 'Pinned R32 replay or R33 consolidated (VM-only) kernel'
+        description: 'Pinned R32 replay or independently qualified trial kernel'
         required: true
         type: choice
         default: r32
-        options: [r32, r33]
+        options: [r32, r33, r34]
       kernel_commit:
         description: 'Optional full SHA assertion; must equal the selected profile'
         required: false

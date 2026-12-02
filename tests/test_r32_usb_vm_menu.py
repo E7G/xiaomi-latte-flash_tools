@@ -60,6 +60,14 @@ class UsbMenuTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             instrument(DEFAULT, "r33; reboot")
 
+    def test_r34_requires_its_own_boot_marker_and_release(self):
+        self.assertIn("echo R34_USB_GRUB_ENTERED=1", instrument(DEFAULT, "r34"))
+        log = ("R34_USB_GRUB_ENTERED=1\nLinux version 7.2.15-mipad2-integrated-r34 \n"
+               "Kernel command line: systemd.mask=mipad2-usb-installer.service\nmipad2 login:")
+        self.assertTrue(boot_ok(log, "r34"))
+        self.assertFalse(boot_ok(log, "r33"))
+        self.assertFalse(boot_ok(log.replace("r34 ", "r33 "), "r34"))
+
     def test_console_gate_requires_correct_release_and_masked_installer(self):
         log = ("R33_USB_GRUB_ENTERED=1\r\n"
                "[    0.0] Linux version 7.2.15-mipad2-integrated-r33 \n"
@@ -100,6 +108,14 @@ class ExactProducerTest(unittest.TestCase):
             with self.subTest(run=run, sha=sha, digest=digest), self.assertRaises(ValueError):
                 resolve("package", "r33", run, sha, digest)
 
+    def test_r34_has_isolated_paths_and_rejects_absent_digest(self):
+        usb = resolve("usb", "r34", RUN, PRODUCER, DIGEST)
+        self.assertEqual(usb["release"], "7.2.15-mipad2-integrated-r34")
+        self.assertEqual(usb["artifact"], "mipad2-7215-usb-preview-not-for-production-r34")
+        self.assertEqual(usb["receipt"], "mipad2-7215-usb-rootfs-vm-receipt-r34")
+        with self.assertRaises(ValueError):
+            resolve("package", "r34", RUN, PRODUCER)
+
     @unittest.skipUnless(shutil.which("jq"), "real jq required for workflow-command test")
     def test_workflow_rejects_wrong_producer_or_wrong_published_step(self):
         mock_gh = r'''
@@ -113,12 +129,16 @@ gh() {
 export -f gh
 bash scripts/resolve_mipad2_preview_vm.sh "$1"
 '''
+        for profile in ("r33", "r34"):
+            self.check_producer_profile(mock_gh, profile)
+
+    def check_producer_profile(self, mock_gh, profile):
         for kind, job, step in (
             ("package", "kernel", "Upload kernel package for DNX job"),
             ("usb", "dnx", "Upload one-click USB installer image"),
         ):
             base = dict(head_sha=PRODUCER, event="workflow_dispatch", path=".github/workflows/build-dnx.yml",
-                        display_title="Mi Pad 2 7.2.15 r33 USB and DNX preview",
+                        display_title=f"Mi Pad 2 7.2.15 {profile} USB and DNX preview",
                         status="completed", conclusion="success")
             ok = dict(name=job, status="completed", conclusion="success",
                       steps=[dict(name=step, conclusion="success")])
@@ -126,7 +146,7 @@ bash scripts/resolve_mipad2_preview_vm.sh "$1"
                     (base, [ok], True),
                     (dict(base, status="in_progress", conclusion=None), [ok], kind == "package"),
                     (dict(base, head_sha="b" * 40), [ok], False),
-                    (dict(base, display_title=base["display_title"].replace("r33", "r32")), [ok], False),
+                    (dict(base, display_title=base["display_title"].replace(profile, "r32")), [ok], False),
                     (base, [dict(ok, steps=[])], False)):
                 with self.subTest(kind=kind, meta=meta, jobs=jobs), tempfile.TemporaryDirectory() as tmp:
                     root = Path(tmp)
@@ -135,7 +155,7 @@ bash scripts/resolve_mipad2_preview_vm.sh "$1"
                     record = root / "jobs.json"
                     record.write_text(json.dumps(dict(jobs=jobs)))
                     output = root / "output"
-                    env = dict(os.environ, INPUT_PROFILE="r33", INPUT_RUN_ID=RUN,
+                    env = dict(os.environ, INPUT_PROFILE=profile, INPUT_RUN_ID=RUN,
                                INPUT_PRODUCER_SHA=PRODUCER, INPUT_ARTIFACT_SHA=DIGEST,
                                MOCK_RUN=str(run), MOCK_JOBS=str(record), GITHUB_OUTPUT=str(output),
                                GITHUB_REPOSITORY="E7G/xiaomi-latte-flash_tools")
@@ -144,7 +164,7 @@ bash scripts/resolve_mipad2_preview_vm.sh "$1"
                     self.assertEqual(result.returncode == 0, expect, result.stderr)
                     if expect:
                         pins = dict(line.split("=", 1) for line in output.read_text().splitlines())
-                        self.assertEqual(pins["release"], "7.2.15-mipad2-integrated-r33")
+                        self.assertEqual(pins["release"], f"7.2.15-mipad2-integrated-{profile}")
                         self.assertEqual(pins["sha256"], DIGEST)
                     else:
                         self.assertFalse(output.exists())

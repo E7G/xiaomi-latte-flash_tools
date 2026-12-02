@@ -19,7 +19,21 @@ PROFILES = {
         "qualification_runs": ["46634490786", "46755246015"],
         "artifact_suffix": "-r33",
     },
+    "r34": {
+        "revision": "34",
+        "source_ref": "mipad2-7.2.15-rt5659-acpi-guard-20261202",
+        "source_commit": "8783d797fa7c0632bf23118f5c3fa096efa9a3ae",
+        "qualification_runs": ["46846158556", "46850975620"],
+        "artifact_suffix": "-r34",
+    },
 }
+TRIAL_PROFILES = tuple(profile for profile in PROFILES if profile != "r32")
+
+
+def select_trial(profile):
+    if profile not in TRIAL_PROFILES:
+        raise ValueError("expected an isolated kernel trial profile")
+    return select(profile)
 
 
 def select(profile, requested_commit="", reuse_r32=False):
@@ -42,12 +56,13 @@ def main():
     parser.add_argument("--profile", required=True, choices=PROFILES)
     parser.add_argument("--commit", default="")
     parser.add_argument("--reuse-r32", choices=("false", "true"), default="false")
+    parser.add_argument("--field", choices=("kernelrelease",))
     args = parser.parse_args()
     try:
         result = select(args.profile, args.commit, args.reuse_r32 == "true")
     except ValueError as exc:
         parser.error(str(exc))
-    print(json.dumps(result, sort_keys=True))
+    print(result[args.field] if args.field else json.dumps(result, sort_keys=True))
 
 
 if __name__ == "__main__":

@@ -392,9 +392,15 @@ class SourceBuild72GateTests(unittest.TestCase):
         self.assertEqual(workflow['env']['EXPECTED_KERNEL_FAMILY'],'7.2')
         inputs=workflow.get('on', workflow.get(True))['workflow_dispatch']['inputs']
         self.assertEqual(inputs['kernel_profile']['default'],'r32')
-        self.assertEqual(inputs['kernel_profile']['options'],['r32','r33'])
+        self.assertEqual(inputs['kernel_profile']['options'],list(profiles.PROFILES))
         self.assertEqual(profiles.select('r32')['kernelrelease'],'7.2.15-mipad2-integrated-r32')
         self.assertEqual(profiles.select('r33')['kernelrelease'],'7.2.15-mipad2-integrated-r33')
+        self.assertEqual(profiles.select('r34')['kernelrelease'],'7.2.15-mipad2-integrated-r34')
+        for path in ('mipad2-72-r32-package-vm.yml', 'mipad2-72-r32-usb-rootfs-vm.yml'):
+            replay=yaml.safe_load((REPO/'.github/workflows'/path).read_text())
+            profile=replay.get('on', replay.get(True))['workflow_dispatch']['inputs']['kernel_profile']
+            self.assertEqual(profile['options'],list(profiles.PROFILES))
+            self.assertEqual(profile['default'],'r32')
 
     def test_profiles_do_not_cross_reuse_or_accept_unqualified_sources(self):
         old='603f99209cba3fc41e697890f980f68873f94c52'

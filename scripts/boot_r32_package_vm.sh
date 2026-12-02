@@ -8,11 +8,10 @@ source=$2
 sha=$3
 out=$(realpath -e -- "$4")
 profile=${5:-r32}
-case "$profile" in r32|r33) ;; *) exit 2 ;; esac
-release="7.2.15-mipad2-integrated-$profile"
+scripts=$(cd -- "$(dirname -- "$0")" && pwd)
+release=$(python3 -B "$scripts/select_mipad2_image_kernel.py" --profile "$profile" --field kernelrelease)
 prefix=${profile^^}
 test -z "$(find "$out" -mindepth 1 -maxdepth 1 -print -quit)"
-scripts=$(cd -- "$(dirname -- "$0")" && pwd)
 scratch=$(mktemp -d "$out/fixture.XXXXXXXX")
 trap 'rc=$?; printf "%s\n" "$rc" > "$out/exit-status"; exit "$rc"' EXIT
 tree="$scratch/tree"

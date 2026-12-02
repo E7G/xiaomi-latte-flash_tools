@@ -9,7 +9,7 @@ import tarfile
 from pathlib import Path, PurePosixPath
 
 from resolve_kernel_artifact import digest, verify
-from select_mipad2_image_kernel import select
+from select_mipad2_image_kernel import PROFILES, select
 
 MARKER = b"~Module signature appended~\n"
 
@@ -93,6 +93,6 @@ if __name__ == "__main__":
     p.add_argument("source")
     p.add_argument("sha256")
     p.add_argument("work", type=Path)
-    p.add_argument("--profile", choices=("r32", "r33"), default="r32")
+    p.add_argument("--profile", choices=PROFILES, default="r32")
     a = p.parse_args()
     prepare(a.manifest, a.source, a.sha256, a.work, a.profile)

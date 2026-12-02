@@ -7,12 +7,11 @@ image=$(realpath -e -- "$1")
 expected=$2
 out=$(realpath -e -- "$3")
 profile=${4:-r32}
-case "$profile" in r32|r33) ;; *) exit 2 ;; esac
-release="7.2.15-mipad2-integrated-$profile"
+script=$(cd -- "$(dirname -- "$0")" && pwd)
+release=$(python3 -B "$script/select_mipad2_image_kernel.py" --profile "$profile" --field kernelrelease)
 [[ "$expected" =~ ^[a-f0-9]{64}$ ]]
 test "$(sha256sum < "$image")" = "$expected  -"
 test -z "$(find "$out" -mindepth 1 -maxdepth 1 -print -quit)"
-script=$(cd -- "$(dirname -- "$0")" && pwd)
 scratch=$(mktemp -d "$out/fixture.XXXXXXXX")
 trap 'rc=$?; printf "%s\n" "$rc" > "$out/exit-status"; exit "$rc"' EXIT
 cd -- "$scratch"
