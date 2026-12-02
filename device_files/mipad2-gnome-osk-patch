@@ -24,6 +24,12 @@ ARCH_51_1 = {
     LAYOUT: "089e6a9031709169db4029b0fcbf51d61475f9aa5cf6fbd10357d0de675204bc",
     THEME: "b25f0023c8793144764fd80d6c3a08f69794c3387621292f84885c175a626f1e",
 }
+# Arch gnome-shell 1:51.2-1, separately signature-verified. The layout
+# bytes match 51.1-1, but the stock theme bytes changed.
+ARCH_51_2 = {
+    LAYOUT: ARCH_51_1[LAYOUT],
+    THEME: "427111e259e18d7bfa84981953c85b34b33eecd10a9244aaa8912f20b7a89b5e",
+}
 CSS_PATCH = b"""
 
 /* Mi Pad 2 compact native OSK */
@@ -51,6 +57,8 @@ def profile(shell_version, pkgver):
         return {}
     if shell_version == "GNOME Shell 51.1" and pkgver == "1:51.1-1":
         return ARCH_51_1
+    if shell_version == "GNOME Shell 51.2" and pkgver == "1:51.2-1":
+        return ARCH_51_2
     return None
 
 
