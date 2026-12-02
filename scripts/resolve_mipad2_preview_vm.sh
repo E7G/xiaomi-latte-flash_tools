@@ -11,10 +11,11 @@ declare -A fields
 while IFS='=' read -r name value; do fields[$name]=$value; done <<< "$pins"
 api_url="repos/$GITHUB_REPOSITORY/actions/runs/${fields[run]}"
 gh api "$api_url" | jq -e --arg sha "${fields[producer_sha]}" --arg kind "$kind" \
-    --arg profile "${fields[profile]}" '
+    --arg profile "${fields[profile]}" --arg retained "${fields[retained]}" '
     .head_sha == $sha and .event == "workflow_dispatch" and
     .path == ".github/workflows/build-dnx.yml" and
-    ($profile == "r32" or .display_title == ("Mi Pad 2 7.2.15 " + $profile + " USB and DNX preview")) and
+    (($profile == "r32" and $retained == "true") or
+      .display_title == ("Mi Pad 2 7.2.15 " + $profile + " USB and DNX preview")) and
     ($kind == "package" or (.status == "completed" and .conclusion == "success"))'
 if [[ "$kind" == package ]]; then
     gh api "$api_url/jobs" |

@@ -14,7 +14,8 @@ run, use:
 
 ```bash
 gh workflow run build-dnx.yml -R E7G/xiaomi-latte-flash_tools \
-  --ref codex/mipad2-72-qualified-image-preview \
+  --ref codex/mipad2-7.2-integrated \
+  -f kernel_profile=r32 \
   -f kernel_commit=603f99209cba3fc41e697890f980f68873f94c52
 ```
 

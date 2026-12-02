@@ -89,11 +89,20 @@ DIGEST = "a" * 64
 
 
 class ExactProducerTest(unittest.TestCase):
-    def test_r32_keeps_the_old_exact_pins_and_cannot_be_overridden(self):
-        self.assertEqual(resolve("package", "r32")["run"], "46117291288")
+    def test_r32_legacy_defaults_and_complete_explicit_pins(self):
+        package = resolve("package", "r32")
+        self.assertEqual(package["run"], "46117291288")
+        self.assertEqual(package["retained"], "true")
         self.assertEqual(resolve("usb", "r32")["artifact"], "mipad2-7215-usb-preview-not-for-production")
-        with self.assertRaises(ValueError):
-            resolve("usb", "r32", RUN, PRODUCER, DIGEST)
+        for kind in ("usb", "package"):
+            explicit = resolve(kind, "r32", RUN, PRODUCER, DIGEST)
+            self.assertEqual(explicit["retained"], "false")
+            self.assertEqual(explicit["run"], RUN)
+            self.assertEqual(explicit["sha256"], DIGEST)
+            self.assertEqual(explicit["release"], "7.2.15-mipad2-integrated-r32")
+            for fields in (("", PRODUCER, DIGEST), (RUN, "", DIGEST), (RUN, PRODUCER, "")):
+                with self.subTest(kind=kind, fields=fields), self.assertRaises(ValueError):
+                    resolve(kind, "r32", *fields)
 
     def test_r33_requires_all_pins_and_names_usb_artifact_separately(self):
         package = resolve("package", "r33", RUN, PRODUCER, DIGEST)
@@ -131,6 +140,7 @@ bash scripts/resolve_mipad2_preview_vm.sh "$1"
 '''
         for profile in ("r33", "r34"):
             self.check_producer_profile(mock_gh, profile)
+        self.check_producer_profile(mock_gh, "r32")
 
     def check_producer_profile(self, mock_gh, profile):
         for kind, job, step in (
@@ -146,7 +156,10 @@ bash scripts/resolve_mipad2_preview_vm.sh "$1"
                     (base, [ok], True),
                     (dict(base, status="in_progress", conclusion=None), [ok], kind == "package"),
                     (dict(base, head_sha="b" * 40), [ok], False),
-                    (dict(base, display_title=base["display_title"].replace(profile, "r32")), [ok], False),
+                    (dict(base, display_title=base["display_title"].replace(
+                        profile, "r34" if profile == "r32" else "r32")), [ok], False),
+                    (dict(base, display_title="Mi Pad 2 7.2.15 qualified-source USB and DNX preview"),
+                     [ok], False),
                     (base, [dict(ok, steps=[])], False)):
                 with self.subTest(kind=kind, meta=meta, jobs=jobs), tempfile.TemporaryDirectory() as tmp:
                     root = Path(tmp)

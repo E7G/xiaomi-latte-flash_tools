@@ -6,12 +6,11 @@ Do not flash these preview artifacts to the current tablet.
 
 ## Rebuild from GitHub
 
-1. Select the manual **Build CachyOS DNX package** workflow
-   (`.github/workflows/build-dnx.yml`) at the
-   `codex/mipad2-72-qualified-image-preview` ref.
-2. Pass only the kernel commit
-   `603f99209cba3fc41e697890f980f68873f94c52`. The workflow checks that exact
-   published commit; changes to a branch head do not change the source pin.
+1. Select **Build Mi Pad 2 7.2.15 qualification image preview**
+   (`.github/workflows/build-dnx.yml`) at the `codex/mipad2-7.2-integrated` ref.
+2. Set `kernel_profile=r32` and assert the kernel commit
+   `603f99209cba3fc41e697890f980f68873f94c52`. The source pin does not follow
+   a kernel branch head. Leave kernel reuse off for a fresh source build.
 3. Download the kernel package, the non-secret provenance receipt, or the
    explicitly labeled USB/DNX preview artifacts from the completed run.
 
@@ -85,7 +84,15 @@ original signed modules with enforcement active. The guest had no network,
 production storage or real Mi Pad 2 peripherals; this proves the packaged
 kernel boot, not image boot, Secure Boot enrollment or hardware parity.
 
-After the complete USB artifact is available, invoke
+For a newly rebuilt R32, dispatch the package or USB VM workflow from
+`codex/mipad2-7.2-integrated` with `kernel_profile=r32` and all three inputs:
+`producer_run` (the new build run ID), `producer_sha` (the exact Flash Tools
+checkout commit), and `artifact_sha256` (from the producer's ALPM manifest or
+USB checksum receipt, respectively). The verifier checks the exact publishing
+job before downloading. Leaving all three inputs blank selects the original
+retained R32 baseline while those artifacts are still available.
+
+After the complete USB artifact is available, you can alternatively invoke
 `scripts/boot_r32_usb_preview_vm.sh IMAGE.img.xz SHA256 EMPTY_OUTPUT_DIR`
 on a Linux validation host with the isolated VM tools. It checks the XZ
 hash, GPT and image size, then instruments only a disposable raw copy's

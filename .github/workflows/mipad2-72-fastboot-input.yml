@@ -2,7 +2,7 @@ name: Verify the Mi Pad 2 7.2 Windows flasher input
 
 on:
   push:
-    branches: [codex/mipad2-72-qualified-image-preview]
+    branches: [codex/mipad2-7.2-integrated]
     paths:
       - 'scripts/fetch_windows_platform_tools.sh'
       - 'scripts/build_dnx_package.sh'
