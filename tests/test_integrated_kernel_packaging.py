@@ -396,6 +396,7 @@ class SourceBuild72GateTests(unittest.TestCase):
         self.assertEqual(profiles.select('r32')['kernelrelease'],'7.2.15-mipad2-integrated-r32')
         self.assertEqual(profiles.select('r33')['kernelrelease'],'7.2.15-mipad2-integrated-r33')
         self.assertEqual(profiles.select('r34')['kernelrelease'],'7.2.15-mipad2-integrated-r34')
+        self.assertEqual(profiles.select('r35')['kernelrelease'],'7.2.15-mipad2-integrated-r35')
         for path in ('mipad2-72-r32-package-vm.yml', 'mipad2-72-r32-usb-rootfs-vm.yml'):
             replay=yaml.safe_load((REPO/'.github/workflows'/path).read_text())
             profile=replay.get('on', replay.get(True))['workflow_dispatch']['inputs']['kernel_profile']

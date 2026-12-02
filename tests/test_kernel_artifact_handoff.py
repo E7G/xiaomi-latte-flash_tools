@@ -338,7 +338,15 @@ curl() {
         guard_sha = guard["source_commit"]
         guard_runs = ["actions/runs/" + n for n in guard["qualification_runs"]]
         self.assertEqual(len(guard_runs), 2)
+        sensor = select("r35")
+        sensor_sha = sensor["source_commit"]
+        sensor_runs = ["actions/runs/" + n for n in sensor["qualification_runs"]]
+        self.assertEqual(len(sensor_runs), 2)
         cases=[
+            ('r35','','false',sensor_sha,'success',sensor_sha, [*sensor_runs, 'commits/'+sensor_sha]),
+            ('r35','','false',guard_sha,'success',None,sensor_runs[:1]),
+            ('r35','','false',sensor_sha,'in_progress',None,sensor_runs[:1]),
+            ('r35',sensor_sha,'true',sensor_sha,'success',None,[]),
             ('r34','','false',guard_sha,'success',guard_sha, [*guard_runs, 'commits/'+guard_sha]),
             ('r34','','false',new,'success',None,guard_runs[:1]),
             ('r34',guard_sha,'true',guard_sha,'success',None,[]),
