@@ -1,130 +1,64 @@
-name: Build Mi Pad 2 7.2.15 qualification image preview
-run-name: Mi Pad 2 7.2.15 ${{ inputs.kernel_profile }} USB and DNX preview
+name: Build signed Mi Pad 2 R90 lab kernel only
+run-name: Mi Pad 2 7.2.15 R90 isolated PSS lab kernel
 
 on:
   workflow_dispatch:
-    inputs:
-      kernel_profile:
-        description: 'Pinned R32 replay or independently qualified trial kernel'
-        required: true
-        type: choice
-        default: r32
-        options: [r32, r33, r34, r36]
-      kernel_commit:
-        description: 'Optional full SHA assertion; must equal the selected profile'
-        required: false
-        type: string
-      reuse_verified_r32_kernel:
-        description: 'Reuse the exact VM-qualified R32 package for userspace-only changes'
-        type: boolean
-        default: false
-      reuse_verified_r36_kernel:
-        description: 'Reuse the exact VM-qualified R36 package for userspace-only changes'
-        type: boolean
-        default: false
 
 permissions:
-  actions: read
   contents: read
+  actions: read
 
 concurrency:
-  group: dnx-${{ github.ref }}-${{ inputs.kernel_profile }}
-  cancel-in-progress: true
+  group: mipad2-r90-lab
+  cancel-in-progress: false
 
 env:
   KERNEL_REPO: E7G/linux_latte
+  KERNEL_REF: mipad2-7.2.15-pss-lab-source-20261203
+  KERNEL_COMMIT: 98727922251d8fe8c25a549e7f85b373f9d9efb3
+  KERNEL_INTEGRATED_REVISION: '90'
   KERNEL_JOBS: '4'
+  EXPECTED_KERNEL_FAMILY: '7.2'
+  EXPECTED_KERNEL_RELEASE: 7.2.15-mipad2-integrated-r90
   ARCH_BUILD_IMAGE: docker.io/library/archlinux:base-devel-20261122.0.629543@sha256:949ecb1661609ab7e8f6854ba03efd62792e7a796313738e94b040c095c20d91
   ARCH_KERNEL_ARCHIVE: '2026/11/25'
-  EXPECTED_KERNEL_FAMILY: '7.2'
-  ROOTFS_SIZE: 8G
-  R32_REUSE_RUN: '46117291288'
-  R32_REUSE_WORKFLOW_SHA: 12917a10afa37dbb9e041f7d8316cf008a4f15e5
-  R32_REUSE_PACKAGE_SHA256: d7e2791f5e1d5c449213ecbe4ebd5629da4181c45e0cfddcc908b3024da40b47
-  R36_REUSE_RUN: '46915740282'
-  R36_REUSE_WORKFLOW_SHA: 0c4e0dd5e293738ce3a34332d67724bd36bf7ac2
-  R36_REUSE_UEFI_RUN: '46924244051'
-  R36_REUSE_PACKAGE_SHA256: 6a348bc686ef108f5ece6699a555eb87f194e5b3bb027c1ad14474ac13a4b815
 
 jobs:
-  kernel:
+  r90-lab-kernel:
+    if: github.repository == 'E7G/xiaomi-latte-flash_tools' && github.ref == 'refs/tags/mipad2-72-r90-pss-lab-20261203'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    outputs:
-      sha256: ${{ steps.kernel-artifact.outputs.sha256 }}
-      source_commit: ${{ steps.kernel-artifact.outputs.source_commit }}
-      profile: ${{ steps.kernel-source.outputs.profile }}
-      source_ref: ${{ steps.kernel-source.outputs.source_ref }}
-      artifact_suffix: ${{ steps.kernel-source.outputs.artifact_suffix }}
-      kernelrelease: ${{ steps.kernel-source.outputs.kernelrelease }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      - name: Resolve pinned integration kernel commit
+      - name: Verify the source tag and independent signed build and UEFI qualification
         id: kernel-source
-        shell: bash
         env:
-          REQUESTED_KERNEL_PROFILE: ${{ inputs.kernel_profile }}
-          REQUESTED_KERNEL_COMMIT: ${{ inputs.kernel_commit }}
-          REUSE_VERIFIED_R32_KERNEL: ${{ inputs.reuse_verified_r32_kernel }}
-          REUSE_VERIFIED_R36_KERNEL: ${{ inputs.reuse_verified_r36_kernel }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [[ "${REUSE_VERIFIED_R36_KERNEL:-false}" == true &&
-                ( "$REQUESTED_KERNEL_PROFILE" != r36 || "$REUSE_VERIFIED_R32_KERNEL" == true ) ]]; then
-            echo 'Retained R36 is only available for the R36 profile without R32 reuse' >&2
-            exit 1
-          fi
-          pins="$(python3 scripts/select_mipad2_image_kernel.py \
-            --profile="$REQUESTED_KERNEL_PROFILE" --commit="$REQUESTED_KERNEL_COMMIT" \
-            --reuse-r32="$REUSE_VERIFIED_R32_KERNEL")"
-          commit="$(jq -er .source_commit <<<"$pins")"
-          source_ref="$(jq -er .source_ref <<<"$pins")"
-          ghapi() {
-            curl --fail --silent --show-error --location \
-              -H 'Accept: application/vnd.github+json' \
-              -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$KERNEL_REPO/$1"
-          }
-          # Check the exact consolidated build and UEFI run, not a branch tip.
-          mapfile -t qualification_runs < <(jq -r '.qualification_runs[]' <<<"$pins")
-          for run in "${qualification_runs[@]}"; do
-            ghapi "actions/runs/$run" | jq -e --arg commit "$commit" '
-              .head_sha == $commit and .path == ".github/workflows/mipad2-72-release-config.yml" and
-              .status == "completed" and .conclusion == "success"'
+          tip="$(gh api "repos/$KERNEL_REPO/git/ref/tags/$KERNEL_REF" --jq '.object | select(.type == "commit") | .sha')"
+          [[ "$tip" == "$KERNEL_COMMIT" ]]
+          for run in 46893726881 46900973464; do
+            gh api "repos/$KERNEL_REPO/actions/runs/$run" |
+              jq -e --arg commit "$KERNEL_COMMIT" '
+                .head_sha == $commit and .path == ".github/workflows/mipad2-72-release-config.yml" and
+                .event == "workflow_dispatch" and .status == "completed" and .conclusion == "success"'
           done
-          # The immutable SHA, not today's branch tip, is the build input.
-          commit_date="$(ghapi "commits/$commit" | jq -er --arg commit "$commit" 'select(.sha == $commit) | .commit.committer.date')"
-          test -n "$commit_date"
-          source_date_epoch="$(date -u -d "$commit_date" +%s)"
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
-          echo "source_date_epoch=$source_date_epoch" >> "$GITHUB_OUTPUT"
-          for field in profile source_ref revision kernelrelease artifact_suffix; do
-            printf '%s=%s\n' "$field" "$(jq -er --arg key "$field" '.[$key]' <<<"$pins")" >> "$GITHUB_OUTPUT"
-          done
-          echo "Building ${KERNEL_REPO}@${source_ref} (${commit}, ${commit_date})"
+          date="$(gh api "repos/$KERNEL_REPO/commits/$KERNEL_COMMIT" |
+            jq -er --arg commit "$KERNEL_COMMIT" 'select(.sha == $commit) | .commit.committer.date')"
+          epoch="$(date -u -d "$date" +%s)"
+          printf 'source_date_epoch=%s\n' "$epoch" >> "$GITHUB_OUTPUT"
 
       - name: Free runner disk space
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
           docker system prune --all --force
 
-      - name: Test kernel artifact handoff contracts
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y python3-yaml zstd
-          sudo env -u KERNEL_REPO -u KERNEL_REF -u KERNEL_INTEGRATED_REVISION -u EXPECTED_KERNEL_FAMILY \
-            PYTHONPATH="$PWD/scripts:$PWD/tests" PYTHONDONTWRITEBYTECODE=1 \
-            python3 -m unittest discover -s tests -v
-
-      - name: Build optimized linux_latte package with the pinned Arch SDK
-        if: ${{ !inputs.reuse_verified_r32_kernel && !inputs.reuse_verified_r36_kernel }}
+      - name: Build the isolated R90 ALPM with the pinned Arch SDK
         env:
-          KERNEL_COMMIT: ${{ steps.kernel-source.outputs.commit }}
-          KERNEL_REF: ${{ steps.kernel-source.outputs.source_ref }}
-          KERNEL_INTEGRATED_REVISION: ${{ steps.kernel-source.outputs.revision }}
           SOURCE_DATE_EPOCH: ${{ steps.kernel-source.outputs.source_date_epoch }}
         run: |
           set -euo pipefail
@@ -141,119 +75,38 @@ jobs:
               printf "image=%s\narchive=%s\n" "$ARCH_BUILD_IMAGE" "$ARCH_KERNEL_ARCHIVE" > kernel-output/kernel-sdk-pins.txt
             '
 
-      - name: Validate the exact retained R32 producer
-        if: inputs.reuse_verified_r32_kernel
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$R32_REUSE_RUN" |
-            jq -e --arg sha "$R32_REUSE_WORKFLOW_SHA" '
-              .head_sha == $sha and .path == ".github/workflows/build-dnx.yml" and
-              .status == "completed" and .conclusion == "success"'
-
-      - uses: actions/download-artifact@v4
-        if: inputs.reuse_verified_r32_kernel
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ env.R32_REUSE_RUN }}
-          name: xiaomi-latte-cachyos-kernel
-          path: kernel-output
-
-      - name: Validate the exact retained R36 producer and independent UEFI
-        if: inputs.reuse_verified_r36_kernel
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          parent="repos/$GITHUB_REPOSITORY/actions/runs"
-          gh api "$parent/$R36_REUSE_RUN" |
-            jq -e --arg sha "$R36_REUSE_WORKFLOW_SHA" '
-              .head_sha == $sha and .path == ".github/workflows/build-dnx.yml" and
-              .event == "workflow_dispatch" and
-              .display_title == "Mi Pad 2 7.2.15 r36 USB and DNX preview" and
-              .status == "completed" and .conclusion == "failure"'
-          # The R36 producer passed its kernel job but stopped at the downstream
-          # OSK verification step. Reuse only the package that the UEFI job booted.
-          gh api "$parent/$R36_REUSE_RUN/jobs" |
-            jq -e '[.jobs[] | select(.name == "kernel" and .status == "completed" and
-                    .conclusion == "success" and
-                    any(.steps[]; .name == "Upload kernel package for DNX job" and
-                        .conclusion == "success"))] | length == 1'
-          gh api "$parent/$R36_REUSE_UEFI_RUN" |
-            jq -e --arg sha "$R36_REUSE_WORKFLOW_SHA" '
-              .head_sha == $sha and .path == ".github/workflows/mipad2-72-r32-package-vm.yml" and
-              .event == "workflow_dispatch" and .status == "completed" and .conclusion == "success"'
-
-      - uses: actions/download-artifact@v4
-        if: inputs.reuse_verified_r36_kernel
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ env.R36_REUSE_RUN }}
-          name: xiaomi-latte-cachyos-kernel
-          path: kernel-output
-
-      - name: Verify kernel package
-        id: kernel-artifact
-        env:
-          EXPECTED_KERNEL_SOURCE_COMMIT: ${{ steps.kernel-source.outputs.commit }}
-          REUSE_VERIFIED_R32_KERNEL: ${{ inputs.reuse_verified_r32_kernel }}
-          REUSE_VERIFIED_R36_KERNEL: ${{ inputs.reuse_verified_r36_kernel }}
-          EXPECTED_KERNEL_RELEASE: ${{ steps.kernel-source.outputs.kernelrelease }}
+      - name: Verify the exact isolated release and module inventory
         run: |
           set -euo pipefail
           command -v zstd >/dev/null || { sudo apt-get update && sudo apt-get install -y zstd; }
-          artifact_sha="$(python3 -c 'import json; print(json.load(open("kernel-output/kernel-artifact.json"))["sha256"])')"
-          if [[ "$REUSE_VERIFIED_R32_KERNEL" == true ]]; then
-            [[ "$artifact_sha" == "$R32_REUSE_PACKAGE_SHA256" ]] || { echo 'Retained R32 digest does not match the VM-qualified package' >&2; exit 1; }
-            artifact_sha="$R32_REUSE_PACKAGE_SHA256"
-          elif [[ "$REUSE_VERIFIED_R36_KERNEL" == true ]]; then
-            [[ "$artifact_sha" == "$R36_REUSE_PACKAGE_SHA256" ]] || { echo 'Retained R36 digest does not match the UEFI-qualified package' >&2; exit 1; }
-            artifact_sha="$R36_REUSE_PACKAGE_SHA256"
-          fi
+          manifest=kernel-output/kernel-artifact.json
+          artifact_sha="$(jq -er '.sha256' "$manifest")"
           python3 scripts/resolve_kernel_artifact.py verify \
-            --manifest kernel-output/kernel-artifact.json \
-            --expected-source-commit "$EXPECTED_KERNEL_SOURCE_COMMIT" \
-            --expected-sha256 "$artifact_sha" --require-format source-ci --require-family "$EXPECTED_KERNEL_FAMILY" \
-            --github-output "$GITHUB_OUTPUT"
+            --manifest "$manifest" --expected-source-commit "$KERNEL_COMMIT" \
+            --expected-sha256 "$artifact_sha" --require-format source-ci \
+            --require-family "$EXPECTED_KERNEL_FAMILY"
           cd kernel-output
           sha256sum -c *.pkg.tar.zst.sha256
-          test "$(jq -er .kernelrelease kernel-artifact.json)" = "$EXPECTED_KERNEL_RELEASE"
+          jq -e --arg release "$EXPECTED_KERNEL_RELEASE" '
+            .kernelrelease == $release and .pkgbase == "linux-latte-integrated-7-2"' kernel-artifact.json
+          package="$(jq -er .filename kernel-artifact.json)"
+          [[ "$package" =~ ^linux-latte-integrated-7-2-7\.2\.15_mipad2_integrated_r90\.r[0-9]{14}\.g98727922251d-1-x86_64\.pkg\.tar\.zst$ ]]
+          tar --zstd -tf "$package" > "$RUNNER_TEMP/r90-package-contents.txt"
+          contents="$RUNNER_TEMP/r90-package-contents.txt"
+          prefix="usr/lib/modules/$EXPECTED_KERNEL_RELEASE"
+          count="$(awk -v p="$prefix/kernel/" 'index($0,p)==1 && /\.ko\.zst$/ {++n} END {print n+0}' "$contents")"
+          test "$count" = 37
+          grep -Fxq "$prefix/vmlinuz" "$contents"
+          grep -Fxq "$prefix/config" "$contents"
+          test "$(tar --zstd -xOf "$package" usr/share/doc/linux-latte-integrated-7-2/source-commit)" = "$KERNEL_COMMIT"
           test -s kernel-sdk-packages.txt
           grep -Fxq "image=$ARCH_BUILD_IMAGE" kernel-sdk-pins.txt
           grep -Fxq "archive=$ARCH_KERNEL_ARCHIVE" kernel-sdk-pins.txt
-          contents="${RUNNER_TEMP}/latte-kernel-package-contents.txt"
-          package="$(python3 -c 'import json; print(json.load(open("kernel-artifact.json"))["filename"])')"
-          test -n "$package"
-          pkgbase="$(jq -er .pkgbase kernel-artifact.json)"
-          [[ "$pkgbase" == linux-latte-integrated-7-2 ]]
-          [[ "$(basename "$package")" =~ ^${pkgbase}-.+\.r[0-9]{14}\.g[0-9a-f]{12}-1-x86_64\.pkg\.tar\.zst$ ]]
-          tar -tf "$package" > "$contents"
-          grep -q "usr/share/doc/${pkgbase}/source-commit" "$contents"
-          test "$(tar -xOf "$package" usr/share/doc/${pkgbase}/source-commit)" = "$EXPECTED_KERNEL_SOURCE_COMMIT"
-          grep -q 'usr/lib/firmware/intel/ipu/shisp_2401a0_v21.bin' "$contents"
-          grep -q 'usr/local/libexec/mipad2-usb-serial' "$contents"
-          grep -q 'usr/lib/systemd/system-sleep/mipad2-usb-serial' "$contents"
-          grep -q 'usr/share/doc/linux-latte-cachyos/support-payload.json' "$contents"
-          grep -q 'usr/local/libexec/mipad2-hardware-smoke' "$contents"
-          grep -q 'usr/local/libexec/mipad2-camera-test' "$contents"
-          grep -q 'usr/local/libexec/mipad2-camera-select' "$contents"
-          grep -q 'etc/systemd/system/mipad2-hardware-audit.service' "$contents"
-          grep -Eq 'usr/lib/modules/[^/]+/config$' "$contents"
-          grep -Eq 'usr/lib/modules/[^/]+/kernel/drivers/net/wireless/broadcom/brcm80211/brcmfmac/brcmfmac\.ko' "$contents"
-          grep -Eq 'usr/lib/modules/[^/]+/kernel/drivers/bluetooth/btbcm\.ko' "$contents"
-          grep -Eq 'usr/lib/modules/[^/]+/kernel/drivers/media/i2c/ov5693\.ko' "$contents"
-          grep -Eq 'usr/lib/modules/[^/]+/kernel/drivers/media/i2c/t4ka3\.ko' "$contents"
-          grep -Eq 'usr/lib/modules/[^/]+/kernel/drivers/media/i2c/dw9719\.ko' "$contents"
-          grep -q 'usr/lib/firmware/brcm/brcmfmac4356-pcie.Xiaomi Inc-Mipad2.txt' "$contents"
-          grep -q 'usr/lib/firmware/brcm/BCM4356A2.hcd' "$contents"
-          grep -q 'usr/share/alsa/ucm2/conf.d/cht-bsw-rt5659/HiFi.conf' "$contents"
-          ls -lh *.pkg.tar.zst
 
-      - name: Upload kernel package for DNX job
+      - name: Upload R90 lab artifact (no installer)
         uses: actions/upload-artifact@v4
         with:
-          name: xiaomi-latte-cachyos-kernel
+          name: mipad2-r90-lab-alpm
           path: |
             kernel-output/*.pkg.tar.zst
             kernel-output/*.pkg.tar.zst.sha256
@@ -262,303 +115,4 @@ jobs:
             kernel-output/kernel-sdk-pins.txt
           if-no-files-found: error
           compression-level: 0
-          retention-days: 30
-
-  dnx:
-    needs: kernel
-    runs-on: ubuntu-24.04
-    timeout-minutes: 240
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      - name: Free runner disk space
-        run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
-          docker system prune --all --force
-
-      - name: Download kernel package
-        uses: actions/download-artifact@v4
-        with:
-          name: xiaomi-latte-cachyos-kernel
-          path: kernel-output
-
-      - name: Verify downloaded kernel before loading NBD
-        env:
-          EXPECTED_KERNEL_SOURCE_COMMIT: ${{ needs.kernel.outputs.source_commit }}
-          EXPECTED_KERNEL_SHA256: ${{ needs.kernel.outputs.sha256 }}
-          EXPECTED_KERNEL_RELEASE: ${{ needs.kernel.outputs.kernelrelease }}
-        run: |
-          set -euo pipefail
-          command -v zstd >/dev/null || { sudo apt-get update && sudo apt-get install -y zstd; }
-          python3 scripts/resolve_kernel_artifact.py verify \
-            --manifest kernel-output/kernel-artifact.json \
-            --expected-source-commit "$EXPECTED_KERNEL_SOURCE_COMMIT" \
-            --expected-sha256 "$EXPECTED_KERNEL_SHA256" --require-format source-ci --require-family "$EXPECTED_KERNEL_FAMILY"
-          test "$(jq -er .kernelrelease kernel-output/kernel-artifact.json)" = "$EXPECTED_KERNEL_RELEASE"
-
-      - name: Download and verify the pinned Windows Platform-Tools
-        run: bash scripts/fetch_windows_platform_tools.sh --fetch work/platform-tools-windows.zip
-
-      - name: Prepare NBD devices
-        run: |
-          sudo modprobe nbd max_part=8
-          ls -l /dev/nbd0 /dev/nbd1
-
-      - name: Generate an isolated preview Secure Boot test identity
-        shell: bash
-        run: |
-          set -euo pipefail
-          umask 077
-          mkdir "$RUNNER_TEMP/preview-signing"
-          openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 365 \
-            -subj "/CN=Mi Pad 2 Actions preview ${GITHUB_RUN_ID}/" \
-            -keyout "$RUNNER_TEMP/preview-signing/preview.key" \
-            -out "$RUNNER_TEMP/preview-signing/preview.crt"
-
-      - name: Build rootfs and one-click package
-        env:
-          EXPECTED_KERNEL_SOURCE_COMMIT: ${{ needs.kernel.outputs.source_commit }}
-          EXPECTED_KERNEL_SHA256: ${{ needs.kernel.outputs.sha256 }}
-        run: |
-          set -euo pipefail
-          docker pull --platform linux/amd64 "$ARCH_BUILD_IMAGE"
-          printf '%s\n' "$ARCH_BUILD_IMAGE" > "$RUNNER_TEMP/arch-builder-image.txt"
-          docker run --rm --platform linux/amd64 --privileged \
-            -e ROOTFS_SIZE -e GITHUB_RUN_NUMBER \
-            -e EXPECTED_KERNEL_SOURCE_COMMIT -e EXPECTED_KERNEL_SHA256 -e EXPECTED_KERNEL_FAMILY \
-            -e MIPAD2_EFI_SIGNING_KEY=/run/preview-signing/preview.key \
-            -e MIPAD2_EFI_SIGNING_CERT=/run/preview-signing/preview.crt \
-            --mount "type=bind,source=$RUNNER_TEMP/preview-signing,target=/run/preview-signing,readonly" \
-            -v "$PWD:/workspace" -w /workspace \
-            "$ARCH_BUILD_IMAGE" \
-            bash -lc 'pacman -Syu --noconfirm --needed arch-install-scripts btrfs-progs dosfstools gptfdisk qemu-img python xz zstd && bash ./scripts/build_dnx_package.sh'
-
-      - name: Remove the runner-only signing key
-        if: always()
-        run: rm -f -- "$RUNNER_TEMP/preview-signing/preview.key"
-
-      - name: Verify generated packages
-        run: |
-          set -x
-          bash -n build_rootfs.sh
-          bash -n device_files/mipad2-kernel-install
-          bash -n device_files/mipad2-kernel-preflight
-          python tests/test_kernel_preflight.py
-          cc -O2 -Wall -Wextra device_files/mipad2-camera-af.c -o /tmp/mipad2-camera-af-ci
-          grep -q 'desktop_type="${desktop_type:-gnome}"' build_rootfs.sh
-          grep -q 'qt6-base qt6-wayland qt6-5compat iio-sensor-proxy' build_rootfs.sh
-          grep -q 'brave-bin' build_rootfs.sh
-          grep -q 'zram-size = ram \* 3 / 4' build_rootfs.sh
-          grep -q 'compression-algorithm = lz4' build_rootfs.sh
-          grep -q 'mipad2-gnome-osk-patch' build_rootfs.sh
-          python -m py_compile device_files/mipad2-gnome-osk-patch
-          python -m json.tool device_files/brave-lean-policy.json >/dev/null
-          grep -q '^wifi.powersave=2$' device_files/20-mipad2-wifi-powersave.conf
-          grep -q '^vm.swappiness = 60$' device_files/99-mipad2-lowlatency.conf
-          grep -Fq 'AcceleratedVideoDecodeLinuxGL' device_files/brave-flags.conf
-          grep -Fq 'VaapiIgnoreDriverChecks' device_files/brave-flags.conf
-          grep -q 'org.gnome.desktop.session idle-delay 0' build_rootfs.sh
-          grep -q "sleep-inactive-ac-type 'nothing'" build_rootfs.sh
-          grep -q "sleep-inactive-battery-type 'nothing'" build_rootfs.sh
-          grep -q 'Exec = /usr/local/sbin/mipad2-kernel-install' device_files/kernel.hook
-          grep -q '^When = PreTransaction$' device_files/kernel-preflight.hook
-          grep -q '^AbortOnFail$' device_files/kernel-preflight.hook
-          cd dist
-          sha256sum -c *.sha256
-          xz -t *.img.xz
-          test -s "$RUNNER_TEMP/preview-signing/preview.crt"
-          echo 'af677ea5fb0ff1e70b34d18118a55b7dad70325c8d3920000b58427ae22a7c3d  ../device_files/fastboot.efi' | sha256sum -c -
-          ls -lh *
-          cd ../work/dnx-package
-          sha256sum -c SHA256SUMS
-          test -f ONE_KEY_FLASH.bat
-          test -f flash-one-click.ps1
-          test -f platform-tools/fastboot.exe
-          test -f images/gpt.bin
-          test -f images/xiaomi-latte-boot.img
-          test -f images/xiaomi-latte-rootfs.img
-          test ! -e device_files/MOK.key
-          test ! -e device_files/MOK.crt
-          test "$(find device_files -maxdepth 1 -type f | wc -l)" -eq 4
-          for file in fastboot.efi oemvars.txt oemvars-battery-config-fake-disabled.txt oemvars-battery-config-fake.txt; do
-            test -s "device_files/$file"
-          done
-
-      - name: Verify boot image layout
-        env:
-          EXPECTED_KERNEL_SOURCE_COMMIT: ${{ needs.kernel.outputs.source_commit }}
-          EXPECTED_KERNEL_RELEASE: ${{ needs.kernel.outputs.kernelrelease }}
-          EXPECTED_KERNEL_PROFILE: ${{ needs.kernel.outputs.profile }}
-          EXPECTED_KERNEL_REF: ${{ needs.kernel.outputs.source_ref }}
-        run: |
-          set -Eeuxo pipefail
-          sudo apt-get update
-          sudo apt-get install -y sbsigntool
-          esp="$(mktemp -d)"
-          rootfs="$(mktemp -d)"
-          cleanup() {
-            mountpoint -q "$rootfs/home" && sudo umount "$rootfs/home" || true
-            mountpoint -q "$rootfs" && sudo umount "$rootfs" || true
-            mountpoint -q "$esp" && sudo umount "$esp" || true
-            rmdir "$rootfs" || true
-            rmdir "$esp" || true
-          }
-          trap cleanup EXIT
-          sudo mount -o loop,ro work/dnx-package/images/xiaomi-latte-boot.img "$esp"
-          test -s "$esp/EFI/BOOT/BOOTX64.EFI"
-          cert="$RUNNER_TEMP/preview-signing/preview.crt"
-          cmp "$cert" "$esp/EFI/MOK.crt"
-          sbverify --cert "$cert" "$esp/EFI/BOOT/BOOTX64.EFI"
-          sbverify --cert "$cert" "$esp/vmlinuz-linux-latte-integrated-7-2"
-          test -s "$esp/EFI/BOOT/grubx64.efi"
-          test -s "$esp/EFI/BOOT/grub.cfg"
-          test "$(cat "$esp/EFI/BOOT/mipad2-esp-local-v1.sha256")" = \
-            "$(sha256sum "$esp/EFI/BOOT/BOOTX64.EFI" | cut -d' ' -f1)"
-          test -s "$esp/grub/grub.cfg"
-          grep -q 'configfile.*grub.cfg' "$esp/EFI/BOOT/grub.cfg"
-          cmp "$esp/EFI/BOOT/grubx64.efi" "$esp/EFI/BOOT/BOOTX64.EFI"
-          sudo mount -o loop,ro,subvol=@ work/dnx-package/images/xiaomi-latte-rootfs.img "$rootfs"
-          sudo mount -o loop,ro,subvol=@home work/dnx-package/images/xiaomi-latte-rootfs.img "$rootfs/home"
-          findmnt --mountpoint "$rootfs/home"
-          for dir in machines portables; do
-            sudo test -d "$rootfs/var/lib/$dir"
-            sudo test ! -L "$rootfs/var/lib/$dir"
-            test "$(sudo stat -c '%a %u %g' "$rootfs/var/lib/$dir")" = '700 0 0'
-            test "$(sudo stat -c '%i' "$rootfs/var/lib/$dir")" != 256
-          done
-          sudo test ! -e "$rootfs/root/.mipad2-build/MOK.key"
-          test ! -e "$esp/EFI/MOK.key"
-          test -x "$rootfs/usr/local/sbin/mipad2-install-to-emmc"
-          test -x "$rootfs/usr/bin/fatlabel"
-          test -x "$rootfs/usr/bin/fsck.fat"
-          test -s "$rootfs/etc/systemd/system/mipad2-usb-installer.service"
-          test -L "$rootfs/etc/systemd/system/multi-user.target.wants/mipad2-usb-installer.service"
-          test -L "$rootfs/etc/systemd/system/multi-user.target.wants/mipad2-hardware-audit.service"
-          test -x "$rootfs/usr/local/sbin/mipad2-kernel-preflight"
-          test -s "$rootfs/etc/pacman.d/hooks/kernel-preflight.hook"
-          test ! -e "$rootfs/usr/local/libexec/mipad2-navkeys.py"
-          test ! -e "$rootfs/etc/systemd/system/mipad2-navkeys.service"
-          test ! -L "$rootfs/etc/systemd/system/multi-user.target.wants/mipad2-navkeys.service"
-          mapfile -t installed_releases < <(find "$rootfs/usr/lib/modules" -mindepth 1 -maxdepth 1 -type d -printf '%f\n')
-          test "${#installed_releases[@]}" = 1
-          kernel_release="${installed_releases[0]}"
-          test "$kernel_release" = "$EXPECTED_KERNEL_RELEASE"
-          cmp device_files/mipad2-source-7.2.preset "$rootfs/etc/mkinitcpio.d/linux-latte-integrated-7-2.preset"
-          doc="$rootfs/usr/share/doc/linux-latte-integrated-7-2"
-          test "$(cat "$doc/source-commit")" = "$EXPECTED_KERNEL_SOURCE_COMMIT"
-          test "$(cat "$doc/kernel-release")" = "$EXPECTED_KERNEL_RELEASE"
-          sudo grep -Fxq 'hwdec=auto-copy' "$rootfs/etc/mpv/mpv.conf"
-          sudo grep -Fxq 'hwdec-codecs=h264,vp8' "$rootfs/etc/mpv/mpv.conf"
-          cmp device_files/mipad2-install-to-emmc "$rootfs/usr/local/sbin/mipad2-install-to-emmc"
-          cmp device_files/mipad2-camera-launch "$rootfs/usr/local/bin/mipad2-camera-launch"
-          mkdir -p "$RUNNER_TEMP/replay-receipt"
-          cp "$RUNNER_TEMP/arch-builder-image.txt" "$RUNNER_TEMP/replay-receipt/"
-          cp kernel-output/kernel-artifact.json "$RUNNER_TEMP/replay-receipt/"
-          printf 'profile=%s\nsource_ref=%s\nsource_commit=%s\nkernelrelease=%s\n' \
-            "$EXPECTED_KERNEL_PROFILE" "$EXPECTED_KERNEL_REF" "$EXPECTED_KERNEL_SOURCE_COMMIT" \
-            "$EXPECTED_KERNEL_RELEASE" > "$RUNNER_TEMP/replay-receipt/kernel-profile.txt"
-          cp kernel-output/kernel-sdk-{packages,pins}.txt "$RUNNER_TEMP/replay-receipt/"
-          cp "$cert" "$RUNNER_TEMP/replay-receipt/preview-signing-public.crt"
-          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/replay-receipt/flash-source-commit.txt"
-          sudo chroot "$rootfs" pacman -Q | LC_ALL=C sort > "$RUNNER_TEMP/replay-receipt/rootfs-packages.txt"
-          sha256sum work/platform-tools-windows.zip > "$RUNNER_TEMP/replay-receipt/platform-tools.sha256"
-          bash scripts/fetch_windows_platform_tools.sh --print-pin > "$RUNNER_TEMP/replay-receipt/platform-tools-pin.txt"
-          cp dist/*.img.xz.sha256 "$RUNNER_TEMP/replay-receipt/"
-          if [[ "$kernel_release" =~ ^7\.2\.[0-9]+-mipad2- ]]; then
-            rule=/usr/lib/udev/rules.d/61-mipad2-navkeys-72.rules
-            test -s "$rootfs$rule"
-            sudo udevadm verify "$rootfs$rule"
-            lookup='evdev:name:FTSC1000:00 2808:509C Keyboard:dmi:x:svnXiaomiInc:pnMipad2:x:'
-            keys="$(sudo chroot "$rootfs" /usr/bin/systemd-hwdb query "$lookup" | grep '^KEYBOARD_KEY_' | sort)"
-            expected="$(printf '%s\n' KEYBOARD_KEY_70016=menu KEYBOARD_KEY_70029=leftmeta \
-              KEYBOARD_KEY_7002a=back KEYBOARD_KEY_700e0=reserved KEYBOARD_KEY_700e3=reserved)"
-            test "$keys" = "$expected"
-          fi
-          test -s "$rootfs/usr/lib/modules/$kernel_release/modules.dep"
-          test -s "$rootfs/usr/lib/modules/$kernel_release/config"
-          test -x "$rootfs/usr/local/sbin/mipad2-kernel-install"
-          grep -q 'Exec = /usr/local/sbin/mipad2-kernel-install' "$rootfs/etc/pacman.d/hooks/kernel.hook"
-          test -x "$rootfs/usr/bin/gnome-shell"
-          test -x "$rootfs/usr/bin/brave"
-          test ! -x "$rootfs/usr/bin/firefox"
-          test -x "$rootfs/usr/lib/rtkit-daemon"
-          test -x "$rootfs/usr/local/sbin/mipad2-gnome-osk-patch"
-          test -s "$rootfs/etc/pacman.d/hooks/95-mipad2-gnome-osk.hook"
-          sudo chroot "$rootfs" /usr/local/sbin/mipad2-gnome-osk-patch --verify | tee "$RUNNER_TEMP/replay-receipt/osk-verification.txt"
-          test -s "$rootfs/etc/brave/policies/managed/lean-browser.json"
-          grep -qx 'SigLevel = Required DatabaseOptional' "$rootfs/etc/pacman.conf"
-          ! grep -qx 'SigLevel = Optional TrustAll' "$rootfs/etc/pacman.conf"
-          # useradd creates mode-0700 homes; inspect @home as root.
-          sudo test -s "$rootfs/home/user/.config/brave-flags.conf"
-          grep -q '^wifi.powersave=2$' "$rootfs/etc/NetworkManager/conf.d/20-mipad2-wifi-powersave.conf"
-          grep -q '^vm.swappiness = 60$' "$rootfs/etc/sysctl.d/99-mipad2-lowlatency.conf"
-          grep -q '^vm.page-cluster = 0$' "$rootfs/etc/sysctl.d/99-mipad2-lowlatency.conf"
-          grep -q '^zram-size = ram \* 3 / 4$' "$rootfs/etc/systemd/zram-generator.conf"
-          grep -q '^compression-algorithm = lz4$' "$rootfs/etc/systemd/zram-generator.conf"
-          grep -q '^swap-priority = 100$' "$rootfs/etc/systemd/zram-generator.conf"
-          sudo grep -Fq 'AcceleratedVideoDecodeLinuxGL' "$rootfs/home/user/.config/brave-flags.conf"
-          sudo grep -Fq 'VaapiIgnoreDriverChecks' "$rootfs/home/user/.config/brave-flags.conf"
-          sudo grep -q '^x-scheme-handler/https=brave-browser.desktop$' "$rootfs/home/user/.config/mimeapps.list"
-          test -x "$rootfs/usr/bin/qv4l2"
-          test -x "$rootfs/usr/bin/snapshot"
-          test -e "$rootfs/usr/lib/libQt6Core.so.6"
-          test -x "$rootfs/usr/local/bin/mipad2-camera-af"
-          test -x "$rootfs/usr/local/bin/mipad2-camera-launch"
-          test -x "$rootfs/usr/local/sbin/mipad2-camera-init-focus"
-          test -x "$rootfs/usr/local/libexec/mipad2-camera-test"
-          test -x "$rootfs/usr/local/libexec/mipad2-camera-select"
-          sudo test -s "$rootfs/home/user/.local/share/applications/org.gnome.Snapshot.desktop"
-          sudo grep -q '^Exec=/usr/local/bin/mipad2-camera-launch$' "$rootfs/home/user/.local/share/applications/org.gnome.Snapshot.desktop"
-          sudo grep -q '^Hidden=true$' "$rootfs/home/user/.local/share/applications/qv4l2.desktop"
-          test -L "$rootfs/etc/systemd/system/display-manager.service"
-          test "$(readlink "$rootfs/etc/systemd/system/display-manager.service")" = '/usr/lib/systemd/system/gdm.service'
-          grep -q '^AutomaticLoginEnable=True$' "$rootfs/etc/gdm/custom.conf"
-          test ! -x "$rootfs/usr/bin/plasmalogin"
-          test -s "$rootfs/usr/lib/firmware/brcm/brcmfmac4356-pcie.Xiaomi Inc-Mipad2.txt"
-          test -s "$rootfs/usr/lib/firmware/brcm/BCM4356A2.hcd"
-          test -s "$rootfs/usr/share/alsa/ucm2/conf.d/cht-bsw-rt5659/HiFi.conf"
-
-      - name: Validate Windows flasher syntax
-        shell: pwsh
-        run: |
-          $tokens = $null
-          $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile(
-            (Resolve-Path './flash-one-click.ps1').Path,
-            [ref]$tokens,
-            [ref]$errors
-          ) | Out-Null
-          if ($errors.Count -gt 0) {
-            $errors | ForEach-Object { Write-Error $_ }
-            exit 1
-          }
-
-      - name: Upload nonsecret replay inputs and receipt
-        uses: actions/upload-artifact@v4
-        with:
-          name: mipad2-7215-qualified-source-preview-receipt${{ needs.kernel.outputs.artifact_suffix }}
-          path: ${{ runner.temp }}/replay-receipt/
-          if-no-files-found: error
-          retention-days: 90
-
-      - name: Upload one-click USB installer image
-        uses: actions/upload-artifact@v4
-        with:
-          name: mipad2-7215-usb-preview-not-for-production${{ needs.kernel.outputs.artifact_suffix }}
-          path: |
-            dist/*.img.xz
-            dist/*.img.xz.sha256
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 30
-
-      - name: Upload ready-to-run one-click flash package
-        uses: actions/upload-artifact@v4
-        with:
-          name: mipad2-7215-dnx-preview-not-for-production${{ needs.kernel.outputs.artifact_suffix }}
-          path: work/dnx-package/
-          if-no-files-found: error
-          compression-level: 6
           retention-days: 30
