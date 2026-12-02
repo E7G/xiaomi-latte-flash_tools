@@ -8,7 +8,7 @@ on:
       - 'tests/test_mipad2_gnome_osk.py'
       - '.github/workflows/mipad2-72-gnome-osk.yml'
   push:
-    branches: [codex/mipad2-7.2-integrated, codex/mipad2-72-qualified-image-preview]
+    branches: [codex/mipad2-7.2-integrated]
     paths:
       - 'device_files/mipad2-gnome-osk-patch'
       - 'tests/test_mipad2_gnome_osk.py'

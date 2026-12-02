@@ -9,8 +9,42 @@ kernel installed during the physical LPAT31 validation.
 | R4 USB and DNX preview | linux_latte source `dc91bb020245527cab80bae5cfc64c2b8079c9b2` built from source as `7.2.15-mipad2-integrated-r4`. This Flash branch preserves the seven reviewed changes beginning with combined commit `36783252f2837ea183e70caf61e142c58d08e6e9`. It uses the fresh-image GNOME profile, not a dump of any physical tablet. |
 | 7.2.15 qualified-source USB and DNX preview | [R32 rebuild and limitations](../kernel/QUALIFIED_SOURCE_PREVIEW_7_2.md). It rebuilds the source physically booted as the combined qualification kernel, not the exact installed LPAT31 image or per-user tablet state. |
 
-For the newer qualified-source image preview rather than the historical R4
-run, use:
+## R36: validated camera candidate
+
+Build the pinned R36 source and the 7.2 USB/DNX **preview** from GitHub, without
+a local source tree, local packages, or a connected tablet:
+
+```bash
+gh workflow run build-dnx.yml -R E7G/xiaomi-latte-flash_tools \
+  --ref codex/mipad2-7.2-integrated \
+  -f kernel_profile=r36 \
+  -f kernel_commit=c534c236182f4b9dd87946bd8158e8f8bff84289
+```
+
+Leave `reuse_verified_r36_kernel` at its default (`false`) to rebuild the
+signed ALPM from the pinned kernel source and Arch SDK. Artifact reuse is
+optional and may stop working after the retained Actions inputs expire.
+For the identical historical workflow source, use the
+[`mipad2-7.2.15-r36-flash-20261203`](https://github.com/E7G/xiaomi-latte-flash_tools/tree/mipad2-7.2.15-r36-flash-20261203)
+tag instead of the integration branch.
+
+The [signed R36 package](https://github.com/E7G/xiaomi-latte-flash_tools/actions/runs/46924244051)
+passed isolated UEFI/GRUB. The [USB preview](https://github.com/E7G/xiaomi-latte-flash_tools/actions/runs/46930710221)
+reached userspace with the installer masked.
+[Five physical R36 warm boots](https://github.com/E7G/linux_latte/pull/117#issuecomment-7354161055)
+verified both cameras independently streamed and no startup chip-ID error
+was observed. Each trial returned to the unchanged LPAT31 default. These
+tests are not a cold-boot, suspend, camera-quality or installer-flash claim.
+
+The rootfs normally follows the Arch repositories. The
+[archival replay receipt](https://github.com/E7G/xiaomi-latte-flash_tools/pull/52#issuecomment-7353137035)
+lists the 696 historical package versions, the snapshot dates and the two
+exceptions. Build keys are generated per run and image metadata may differ.
+A build is not a backup of the installed tablet or its settings.
+
+## R32 and historical snapshots
+
+For the R32 qualified-source image preview, use:
 
 ```bash
 gh workflow run build-dnx.yml -R E7G/xiaomi-latte-flash_tools \
@@ -33,6 +67,10 @@ gh workflow run build-dnx.yml -R E7G/xiaomi-latte-flash_tools \
   --ref codex/mipad2-7.2-guarded-release-preview \
   -f kernel_commit=dc91bb020245527cab80bae5cfc64c2b8079c9b2
 ```
+
+The R4 command above is historical: its old workflow checks the exact
+linux_latte source branch, which is no longer exposed. Use the R32/R36
+paths for a current replay; do not substitute a different R4 source.
 
 After successful runs, download the artifacts using
 `gh run download <run-id> -R <owner/repo> -D <empty-directory>`.
