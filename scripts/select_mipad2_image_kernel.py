@@ -26,6 +26,13 @@ PROFILES = {
         "qualification_runs": ["46846158556", "46850975620"],
         "artifact_suffix": "-r34",
     },
+    "r36": {
+        "revision": "36",
+        "source_ref": "mipad2-7.2.15-ov5693-pwdn-reset-20261202",
+        "source_commit": "c534c236182f4b9dd87946bd8158e8f8bff84289",
+        "qualification_runs": ["46901823641", "46910873021"],
+        "artifact_suffix": "-r36",
+    },
 }
 TRIAL_PROFILES = tuple(profile for profile in PROFILES if profile != "r32")
 

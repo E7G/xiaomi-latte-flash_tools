@@ -68,6 +68,14 @@ class UsbMenuTest(unittest.TestCase):
         self.assertFalse(boot_ok(log, "r33"))
         self.assertFalse(boot_ok(log.replace("r34 ", "r33 "), "r34"))
 
+    def test_r36_requires_its_own_boot_marker_and_release(self):
+        self.assertIn("echo R36_USB_GRUB_ENTERED=1", instrument(DEFAULT, "r36"))
+        log = ("R36_USB_GRUB_ENTERED=1\nLinux version 7.2.15-mipad2-integrated-r36 \n"
+               "Kernel command line: systemd.mask=mipad2-usb-installer.service\nmipad2 login:")
+        self.assertTrue(boot_ok(log, "r36"))
+        self.assertFalse(boot_ok(log, "r34"))
+        self.assertFalse(boot_ok(log.replace("r36 ", "r34 "), "r36"))
+
     def test_console_gate_requires_correct_release_and_masked_installer(self):
         log = ("R33_USB_GRUB_ENTERED=1\r\n"
                "[    0.0] Linux version 7.2.15-mipad2-integrated-r33 \n"
@@ -129,7 +137,7 @@ gh() {
 export -f gh
 bash scripts/resolve_mipad2_preview_vm.sh "$1"
 '''
-        for profile in ("r33", "r34"):
+        for profile in ("r33", "r34", "r36"):
             self.check_producer_profile(mock_gh, profile)
 
     def check_producer_profile(self, mock_gh, profile):
