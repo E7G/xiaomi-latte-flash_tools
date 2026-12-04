@@ -102,15 +102,44 @@ This workflow does not flash hardware or reproduce a user's installed desktop da
 
 ## Physical desktop and camera
 
-The GNOME preview is not the tablet's Denial session. The deployed Denial
-QuickTile source is pinned to `ff56879745b9c8c4e1c07e1934ef627c00ffdacd`.
-Its [verified cloud build](https://github.com/E7G/linux_latte/actions/runs/44244515448)
-and exact branch are separate from the kernel and flash image:
+The GNOME image preview and the tablet's Denial session are separate.
+The [original QuickTile replay](https://github.com/E7G/linux_latte/actions/runs/44244515448)
+is still available for its pinned source:
 
 ```bash
 gh workflow run mipad2-quicktile-desktop-build.yml -R E7G/linux_latte \
   --ref codex/mipad2-72-denial-replay
 ```
+
+### Current physical Denial DPMS fix
+
+The installed compositor is the [exact one-file DPMS port](https://github.com/E7G/denial/tree/mipad2-dpms-installed-base-20261204)
+at `0e404139abd6c306bc193142b5e8b65aeacfc702`, based on the tablet's
+previous `deniald` source `fee449dfcbfce7b994ba1bd8930f57751494a9e5`.
+Rebuild the replacement ELF without a local checkout or retained build artifact:
+
+```bash
+gh workflow run 422204853 -R E7G/linux_latte \
+  --ref mipad2-denial-dpms-compositor-20261204
+```
+
+The [pinned compositor recipe](https://github.com/E7G/linux_latte/tree/mipad2-denial-dpms-compositor-20261204)
+builds only `deniald`. Look for the `mipad2-dpms-compositor-0e404139abd6c306bc193142b5e8b65aeacfc702`
+artifact, and run `sha256sum --check SHA256SUMS` inside the downloaded
+directory. These checks are per run; the ELF that was actually installed came
+from [the qualified build](https://github.com/E7G/linux_latte/actions/runs/47362509064)
+and had SHA-256 `58bbaca4aca6a80088af53b7b2eb5bfc9249931835ea5458af8321fc2068cff0`.
+
+This is a replacement for the original non-packaged Denial executable on the
+matched installed stack, not a fresh desktop or image installer. Keep the
+existing Flutter engine, application AOT and ICU data, portal and settings.
+The [physical result and rollback record](https://github.com/E7G/denial/pull/1#issuecomment-7416049789)
+documents the unchanged assets and original `deniald.pre-dpms-52346c25`
+backup. In the set-and-destroy test, the original handled neither mode (0/4
+off and 0/4 on); the replacement handled both (4/4 off and 4/4 on). The
+replacement remained active after a normal LPAT31 boot with USB configured
+and the original GRUB files unchanged. This does not turn DPMS into a
+system-suspend fix.
 
 The tablet's currently active Snapshot executable is **native-AE r6**,
 source `db794b2fe85c72dd77710880bbc45ca3909ace1a`, not the earlier
