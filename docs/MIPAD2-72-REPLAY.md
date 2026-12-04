@@ -39,7 +39,9 @@ tests are not a cold-boot, suspend, camera-quality or installer-flash claim.
 The rootfs normally follows the Arch repositories. The
 [archival replay receipt](https://github.com/E7G/xiaomi-latte-flash_tools/pull/52#issuecomment-7353137035)
 lists the 696 historical package versions, the snapshot dates and the two
-exceptions. Build keys are generated per run and image metadata may differ.
+exceptions. The [checked-in lock and offline verifier](../kernel/replay/R36-ROOTFS.md)
+recover download URLs and exact byte digests for the non-kernel packages.
+Build keys are generated per run and image metadata may differ.
 A build is not a backup of the installed tablet or its settings.
 
 ## R32 and historical snapshots

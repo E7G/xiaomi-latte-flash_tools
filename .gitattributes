@@ -4,3 +4,4 @@
 *.patch text eol=lf
 device_files/mipad2-* text eol=lf
 
+kernel/replay/r36-rootfs-packages.txt text eol=lf
