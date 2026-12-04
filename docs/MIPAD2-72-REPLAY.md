@@ -6,7 +6,7 @@ kernel installed during the physical LPAT31 validation.
 | Target | Source and behavior |
 | --- | --- |
 | LPAT31 kernel bundle | linux_latte source `3f4956789e34da213332510246d565920a23578c`, the original resolved configuration, LLVM 18 and the original list of 37 modules. The workflow checks the source, exact release, configuration, module inventory and signatures. |
-| R4 USB and DNX preview | linux_latte source `dc91bb020245527cab80bae5cfc64c2b8079c9b2` built from source as `7.2.15-mipad2-integrated-r4`. This Flash branch preserves the seven reviewed changes beginning with combined commit `36783252f2837ea183e70caf61e142c58d08e6e9`. It uses the fresh-image GNOME profile, not a dump of any physical tablet. |
+| R4 USB and DNX preview | linux_latte source `dc91bb020245527cab80bae5cfc64c2b8079c9b2` built from source as `7.2.15-mipad2-integrated-r4`. The [archived Flash source](https://github.com/E7G/xiaomi-latte-flash_tools/tree/mipad2-7.2.15-r4-flash-archive-20261204) includes the seven reviewed changes beginning with combined commit `36783252f2837ea183e70caf61e142c58d08e6e9`. It uses the fresh-image GNOME profile, not a dump of any physical tablet. |
 | 7.2.15 qualified-source USB and DNX preview | [R32 rebuild and limitations](../kernel/QUALIFIED_SOURCE_PREVIEW_7_2.md). It rebuilds the source physically booted as the combined qualification kernel, not the exact installed LPAT31 image or per-user tablet state. |
 
 ## R36: validated camera candidate
@@ -36,6 +36,18 @@ verified both cameras independently streamed and no startup chip-ID error
 was observed. Each trial returned to the unchanged LPAT31 default. These
 tests are not a cold-boot, suspend, camera-quality or installer-flash claim.
 
+A separate [GitHub-only source rebuild](https://github.com/E7G/xiaomi-latte-flash_tools/actions/runs/47353625469)
+then produced a new signed R36 ALPM and a new USB/DNX preview without
+reusing a kernel artifact. The [independent UEFI run](https://github.com/E7G/xiaomi-latte-flash_tools/actions/runs/47359108897)
+booted that exact package, loaded 11 signed modules, and rejected the
+unsigned control. The image producer checked the Mi Pad 2 compact GNOME OSK.
+The package and compressed USB SHA-256 values were
+`add25cc4c6f42311815f59bf176f416b55f7d02a9c73041674e5f438c1cc6722` and
+`dfc5bc46944457e84c6f6af48f0b7630080da2ff77cd649f13412865ec79512e`.
+The [independent USB check](https://github.com/E7G/xiaomi-latte-flash_tools/actions/runs/47362465587)
+booted that exact compressed image in QEMU with the installer masked,
+no real storage device attached, and networking disabled.
+
 The rootfs normally follows the Arch repositories. The
 [archival replay receipt](https://github.com/E7G/xiaomi-latte-flash_tools/pull/52#issuecomment-7353137035)
 lists the 696 historical package versions, the snapshot dates and the two
@@ -59,20 +71,18 @@ Artifacts from this independent preview are not a physical device dump,
 flash approval, or a replacement for LPAT31. The branch also retains the
 separate verified Denial and native-AE Snapshot rebuild paths below.
 
-For LPAT31 and the historical R4 preview, run from any directory with an authenticated GitHub CLI:
+For LPAT31, run from any directory with an authenticated GitHub CLI:
 
 ```bash
 gh workflow run mipad2-72-daily.yml -R E7G/linux_latte \
   --ref codex/mipad2-72-lpat31-replay -f variant=lpat31
-
-gh workflow run build-dnx.yml -R E7G/xiaomi-latte-flash_tools \
-  --ref codex/mipad2-7.2-guarded-release-preview \
-  -f kernel_commit=dc91bb020245527cab80bae5cfc64c2b8079c9b2
 ```
 
-The R4 command above is historical: its old workflow checks the exact
-linux_latte source branch, which is no longer exposed. Use the R32/R36
-paths for a current replay; do not substitute a different R4 source.
+For the historical R4 preview, the [exact Flash archive tag](https://github.com/E7G/xiaomi-latte-flash_tools/tree/mipad2-7.2.15-r4-flash-archive-20261204)
+retains the old workflow and its [original run](https://github.com/E7G/xiaomi-latte-flash_tools/actions/runs/46004590553)
+for reference. It is not a runnable replay: the old workflow requires a
+linux_latte source branch that is no longer exposed. Use R32 or R36 for
+rebuilding; do not substitute a different R4 source.
 
 After successful runs, download the artifacts using
 `gh run download <run-id> -R <owner/repo> -D <empty-directory>`.
@@ -80,7 +90,7 @@ Use the LPAT31 bundle's SHA-256 file or the USB image's SHA-256 file to verify
 downloads. The one-click folder contains its own `SHA256SUMS`. The R4 receipt
 records both source pins, the kernel package hash, the rootfs package inventory,
 the Arch container digest, Platform-Tools checksum and public preview certificate.
-Actions artifacts expire; the source branches and build instructions are the
+Actions artifacts expire; the pinned source refs and build instructions are the
 long-term way to rebuild them.
 
 The scope is source and behavior reproduction, not bit-for-bit identity:
