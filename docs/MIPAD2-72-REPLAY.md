@@ -75,7 +75,7 @@ For LPAT31, run from any directory with an authenticated GitHub CLI:
 
 ```bash
 gh workflow run mipad2-72-daily.yml -R E7G/linux_latte \
-  --ref codex/mipad2-72-lpat31-replay -f variant=lpat31
+  --ref mipad2-7.2.15-lpat31-cloud-fallback-20261209 -f variant=lpat31
 ```
 
 For the historical R4 preview, the [exact Flash archive tag](https://github.com/E7G/xiaomi-latte-flash_tools/tree/mipad2-7.2.15-r4-flash-archive-20261204)
@@ -86,6 +86,14 @@ rebuilding; do not substitute a different R4 source.
 
 After successful runs, download the artifacts using
 `gh run download <run-id> -R <owner/repo> -D <empty-directory>`.
+The [tag-based source rebuild](https://github.com/E7G/linux_latte/actions/runs/48258475468) passed.
+The [long-lived LPAT31 cloud fallback release](https://github.com/E7G/linux_latte/releases/tag/mipad2-7.2.15-lpat31-cloud-fallback-20261209)
+retains the exact signed bundle and input configuration beyond Actions
+artifact expiry. It is a verification/replay fixture, not an installer or
+a physical tablet backup. Rerunning the pinned build can produce a
+different module-signing certificate; use the archived bytes when an
+exact fallback digest is required.
+
 Use the LPAT31 bundle's SHA-256 file or the USB image's SHA-256 file to verify
 downloads. The one-click folder contains its own `SHA256SUMS`. The R4 receipt
 records both source pins, the kernel package hash, the rootfs package inventory,
