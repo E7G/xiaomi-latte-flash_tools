@@ -9,6 +9,46 @@ kernel installed during the physical LPAT31 validation.
 | R4 USB and DNX preview | linux_latte source `dc91bb020245527cab80bae5cfc64c2b8079c9b2` built from source as `7.2.15-mipad2-integrated-r4`. The [archived Flash source](https://github.com/E7G/xiaomi-latte-flash_tools/tree/mipad2-7.2.15-r4-flash-archive-20261204) includes the seven reviewed changes beginning with combined commit `36783252f2837ea183e70caf61e142c58d08e6e9`. It uses the fresh-image GNOME profile, not a dump of any physical tablet. |
 | 7.2.15 qualified-source USB and DNX preview | [R32 rebuild and limitations](../kernel/QUALIFIED_SOURCE_PREVIEW_7_2.md). It rebuilds the source physically booted as the combined qualification kernel, not the exact installed LPAT31 image or per-user tablet state. |
 
+## R92: reproduce the battery status fix without the old PR branch
+
+This is a kernel-only trial, **not** the default kernel, a DNX image or a
+backup of per-user settings. [The physical test](https://github.com/E7G/linux_latte/pull/120#issuecomment-7575569580)
+compared the same 720p playback on computer USB: when the BQ27520 asserted
+both FC and DSG with negative average current, LPAT31 reported Full and R92
+reported Discharging. This does not validate wall charging or unplug events.
+
+**To reproduce the exact tested bytes:** download the [non-latest release](https://github.com/E7G/xiaomi-latte-flash_tools/releases/tag/mipad2-72-r92-gauge-status-lab-20261209).
+In an empty directory:
+
+```sh
+gh release download mipad2-72-r92-gauge-status-lab-20261209 \
+  -R E7G/xiaomi-latte-flash_tools -p r92-lab.zip
+printf '%s  %s\n' f8707f19bf4d7e5a450bf7c9a78b8e7af2cc9e1e7c9cc250c23adbc1040d67a5 r92-lab.zip | sha256sum -c - &&
+  bsdtar -xf r92-lab.zip &&
+  sha256sum -c ./*.pkg.tar.zst.sha256
+```
+
+Use ALPM SHA-256 `cf8c0f27d73e11cb03563a27f8d1ba7cfe04086eaa368331df04c4fa074941a7`
+and the [pinned offline verifier](https://github.com/E7G/xiaomi-latte-flash_tools/tree/7dc10808690aace22d70913655f63b47456fae6d/tools/mipad2-r92-offline).
+Supply the [archived LPAT31 fallback](https://github.com/E7G/linux_latte/releases/tag/mipad2-7.2.15-lpat31-cloud-fallback-20261209)
+and signed Arch SDK packages as described there. No checkout of the old
+kernel PR branch or access to a tablet is needed for the VM checks.
+
+**To build anew on GitHub:** use the immutable [recipe](https://github.com/E7G/xiaomi-latte-flash_tools/tree/ee3884df7c573de5b3188e0c5c969f06d80e726b).
+It fetches kernel commit `48ef7933acd2a45f09ecb8949a33c60b5bba6a64`
+and checks the completed source and [UEFI qualification](https://github.com/E7G/linux_latte/actions/runs/48333424976)
+run records. It does not copy a kernel from the old PR branch.
+
+```sh
+gh workflow run build-dnx.yml -R E7G/xiaomi-latte-flash_tools \
+  --ref mipad2-72-r92-gauge-status-lab-20261209 -f uefi_run=48333424976
+```
+
+A rebuild creates a new signing key. Verify the new package with its own
+authenticated Actions digest; do not mix kernels and modules between runs.
+For exact historical hashes even after the Actions artifact expires, use the
+release above. Neither path changes the tablet's saved LPAT31 selection.
+
 ## R36: validated camera candidate
 
 Build the pinned R36 source and the 7.2 USB/DNX **preview** from GitHub, without
