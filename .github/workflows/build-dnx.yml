@@ -1,11 +1,11 @@
-name: Build signed Mi Pad 2 R92 lab kernel only
-run-name: Mi Pad 2 7.2.15 R92 BQ27520 status lab kernel
+name: Build signed Mi Pad 2 R93 lab kernel only
+run-name: Mi Pad 2 7.2.15 R93 TZ00 temperature fallback lab kernel
 
 on:
   workflow_dispatch:
     inputs:
       uefi_run:
-        description: Successful R92 UEFI boot and LPAT31 fallback for the same pinned source
+        description: Successful R93 UEFI boot and LPAT31 fallback for the same pinned source
         required: true
         type: string
 
@@ -14,23 +14,23 @@ permissions:
   actions: read
 
 concurrency:
-  group: mipad2-r92-lab
+  group: mipad2-r93-lab
   cancel-in-progress: false
 
 env:
   KERNEL_REPO: E7G/linux_latte
-  KERNEL_REF: 48ef7933acd2a45f09ecb8949a33c60b5bba6a64
-  KERNEL_COMMIT: 48ef7933acd2a45f09ecb8949a33c60b5bba6a64
-  KERNEL_INTEGRATED_REVISION: '92'
+  KERNEL_REF: 8a939526ede2b897f152d8d5265b84d79d741cff
+  KERNEL_COMMIT: 8a939526ede2b897f152d8d5265b84d79d741cff
+  KERNEL_INTEGRATED_REVISION: '93'
   KERNEL_JOBS: '4'
   EXPECTED_KERNEL_FAMILY: '7.2'
-  EXPECTED_KERNEL_RELEASE: 7.2.15-mipad2-integrated-r92
+  EXPECTED_KERNEL_RELEASE: 7.2.15-mipad2-integrated-r93
   ARCH_BUILD_IMAGE: docker.io/library/archlinux:base-devel-20261122.0.629543@sha256:949ecb1661609ab7e8f6854ba03efd62792e7a796313738e94b040c095c20d91
   ARCH_KERNEL_ARCHIVE: '2026/11/25'
 
 jobs:
-  r92-lab-kernel:
-    if: github.repository == 'E7G/xiaomi-latte-flash_tools' && github.ref == 'refs/tags/mipad2-72-r92-gauge-status-lab-20261209'
+  r93-lab-kernel:
+    if: github.repository == 'E7G/xiaomi-latte-flash_tools' && github.ref == 'refs/tags/mipad2-72-r93-tz00-lab-20261210'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -47,14 +47,14 @@ jobs:
           set -euo pipefail
           tip="$(gh api "repos/$KERNEL_REPO/git/commits/$KERNEL_REF" --jq '.sha')"
           [[ "$tip" == "$KERNEL_COMMIT" ]]
-          [[ "$UEFI_RUN" =~ ^[1-9][0-9]{7,15}$ && "$UEFI_RUN" != 48326981488 ]]
-          for run in 48326981488 "$UEFI_RUN"; do
+          [[ "$UEFI_RUN" =~ ^[1-9][0-9]{7,15}$ && "$UEFI_RUN" != 48477530286 ]]
+          for run in 48477530286 "$UEFI_RUN"; do
             gh api "repos/$KERNEL_REPO/actions/runs/$run" |
               jq -e --arg commit "$KERNEL_COMMIT" '
-                .head_branch == "fix/mipad2-72-gauge-discharge-status" and .head_sha == $commit and .path == ".github/workflows/mipad2-72-release-config.yml" and
+                .head_branch == "fix/mipad2-72-tz00-systemp2" and .head_sha == $commit and .path == ".github/workflows/mipad2-72-release-config.yml" and
                 .event == "workflow_dispatch" and .status == "completed" and .conclusion == "success"'
           done
-          gh api "repos/$KERNEL_REPO/actions/runs/48326981488/jobs" | jq -e '
+          gh api "repos/$KERNEL_REPO/actions/runs/48477530286/jobs" | jq -e '
             [.jobs[] | select(.name=="release-module-build" and .conclusion=="success")] | length==1'
           gh api "repos/$KERNEL_REPO/actions/runs/$UEFI_RUN/jobs" | jq -e '
             [.jobs[] | select(.name=="uefi-one-shot" and .conclusion=="success")] | length==1'
@@ -68,7 +68,7 @@ jobs:
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
           docker system prune --all --force
 
-      - name: Build the isolated R92 ALPM with the pinned Arch SDK
+      - name: Build the isolated R93 ALPM with the pinned Arch SDK
         env:
           SOURCE_DATE_EPOCH: ${{ steps.kernel-source.outputs.source_date_epoch }}
         run: |
@@ -83,6 +83,7 @@ jobs:
               pacman-key --populate archlinux
               bash ./scripts/build_kernel_package.sh
               python work/kernel/src/fix_file/tests/mipad2-bq27520-status-test.py
+              python work/kernel/src/fix_file/tests/mipad2-tz00-test.py
               pacman -Q | LC_ALL=C sort > kernel-output/kernel-sdk-packages.txt
               printf "image=%s\narchive=%s\n" "$ARCH_BUILD_IMAGE" "$ARCH_KERNEL_ARCHIVE" > kernel-output/kernel-sdk-pins.txt
             '
@@ -102,9 +103,9 @@ jobs:
           jq -e --arg release "$EXPECTED_KERNEL_RELEASE" '
             .kernelrelease == $release and .pkgbase == "linux-latte-integrated-7-2"' kernel-artifact.json
           package="$(jq -er .filename kernel-artifact.json)"
-          [[ "$package" =~ ^linux-latte-integrated-7-2-7\.2\.15_mipad2_integrated_r92\.r[0-9]{14}\.g48ef7933acd2-1-x86_64\.pkg\.tar\.zst$ ]]
-          tar --zstd -tf "$package" > "$RUNNER_TEMP/r92-package-contents.txt"
-          contents="$RUNNER_TEMP/r92-package-contents.txt"
+          [[ "$package" =~ ^linux-latte-integrated-7-2-7\.2\.15_mipad2_integrated_r93\.r[0-9]{14}\.g8a939526ede2-1-x86_64\.pkg\.tar\.zst$ ]]
+          tar --zstd -tf "$package" > "$RUNNER_TEMP/r93-package-contents.txt"
+          contents="$RUNNER_TEMP/r93-package-contents.txt"
           prefix="usr/lib/modules/$EXPECTED_KERNEL_RELEASE"
           count="$(awk -v p="$prefix/kernel/" 'index($0,p)==1 && /\.ko\.zst$/ {++n} END {print n+0}' "$contents")"
           test "$count" = 37
@@ -115,10 +116,10 @@ jobs:
           grep -Fxq "image=$ARCH_BUILD_IMAGE" kernel-sdk-pins.txt
           grep -Fxq "archive=$ARCH_KERNEL_ARCHIVE" kernel-sdk-pins.txt
 
-      - name: Upload R92 lab artifact (no installer)
+      - name: Upload R93 lab artifact (no installer)
         uses: actions/upload-artifact@v4
         with:
-          name: mipad2-r92-lab-alpm
+          name: mipad2-r93-lab-alpm
           path: |
             kernel-output/*.pkg.tar.zst
             kernel-output/*.pkg.tar.zst.sha256
