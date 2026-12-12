@@ -30,3 +30,38 @@ No kernel C/build/reboot, UCM profile/package input changes or automatic audio-s
 restart hook.686 protected files/35aliases and user lock preferences unchanged;
 raw mixer/PipeWire/kernel/pointer traces remain tablet-private. Prior camera/hang/DMA,
 S5/full-image and actual vendor-quality audio requirements stay open.
+
+## LPAT31 digital zero and runtime idle
+
+Run only as the logged-in tablet user, with no audio clients, no headset,
+and the normal PipeWire speaker sink selected at or below 10%. The check
+requires Python 3.10+, amixer, pactl, pw-cat, debugfs and an existing
+non-interactive sudo permission for reading DAPM widget headers with head.
+It does not edit controls, restart services or record audio. It starts a
+six-second stereo stream of digital zeros through the actual speaker path.
+
+```sh
+python3 -IB scripts/mipad2_audio_idle.py
+```
+
+On the USB-connected 7.2.15 LPAT31 tablet with UCM already running, the
+player ran for 6.235 s. During playback PCM0 was RUNNING, the platform
+clock, PLL, AIF2TX and both AMPE/POWER paths were on. Left AIFINL and
+Right AIFINR were on, and neither opposite input nor Headphone was on.
+At player exit PCM0 was still running. The first sample showing closed PCM
+and all observed widgets off spanned +5.032 to +5.143 s. The first sample
+also showing 808622A8:00 runtime-suspended spanned +7.621 to +7.702 s;
+the idle recheck passed. Default sink, volume, mute and selectors matched.
+
+These are polling windows relative to observed process exit, not exact
+transition times or measured watts. The script allows 15 s for runtime
+idle on this stack. This is a separate LPAT31 result, not a reclassification
+of the earlier three-second failure. It proves neither pre-UCM routing,
+physical stereo separation, nor factory DSP operation. No microphone,
+headset or nonzero test signal is involved.
+
+Host-only negative controls (no tablet required):
+
+```sh
+python3 -OB tests/test_mipad2_audio_idle.py
+```
