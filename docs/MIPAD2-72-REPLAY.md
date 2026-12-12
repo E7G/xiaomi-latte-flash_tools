@@ -49,6 +49,64 @@ authenticated Actions digest; do not mix kernels and modules between runs.
 For exact historical hashes even after the Actions artifact expires, use the
 release above. Neither path changes the tablet's saved LPAT31 selection.
 
+## R93 and R94: reproduce the TZ00 trials
+
+Both are **kernel-only experiments**, not tablet installers. R93 uses the
+calibrated SYSTEMP2 reading when this board's TZ00 returns its unready
+sentinel ([five physical comparisons](https://github.com/E7G/linux_latte/pull/122#issuecomment-7577590793)).
+R94 adds a two-second thermal-core poll when the zone has no firmware
+polling period. [Passive netlink observation](https://github.com/E7G/linux_latte/pull/124#issuecomment-7611366707)
+found seven R94 samples in 13 seconds and none on LPAT31. The tablet
+returned to LPAT31. No critical shutdown was triggered.
+
+For the exact trial packages, run in a new directory with Bash, gh, bsdtar
+and sha256sum. Check the release ZIP before unpacking and independently
+check the ALPM payload. Pick **one** call if you only need one revision.
+
+```bash
+verify_trial() (
+  set -eu
+  rev="$1"; tag="$2"; zip="$1-lab.zip"
+  mkdir "$rev"
+  cd "$rev"
+  gh release download "$tag" -R E7G/xiaomi-latte-flash_tools -p "$zip"
+  printf '%s  %s\n' "$3" "$zip" | sha256sum -c -
+  bsdtar -xf "$zip"
+  packages=(./*.pkg.tar.zst)
+  test "${#packages[@]}" -eq 1
+  printf '%s  %s\n' "$4" "${packages[0]}" | sha256sum -c -
+  sha256sum -c ./*.pkg.tar.zst.sha256
+)
+verify_trial r93 mipad2-72-r93-tz00-lab-20261210 \
+  90259409ed98241b4afd683d43689f51eb10a5637b8c0d77f8af4b6caf8e1878 \
+  5b72fd93b85b6d8f3a05693e36a82f286613ebeb38695c76d4b7c750c9acd543
+verify_trial r94 mipad2-72-r94-tz00-periodic-lab-20261210 \
+  240fc48400b3437136b9725ca0373aa4edadb3ba80f87f42edcc31e360995814 \
+  6b178d18afe4c81791f3ac9ef25905b9d775831897d37d8b8181bc8f3c173e5f
+```
+
+Use each extracted directory with the corresponding pinned verifier and
+the LPAT31 fallback above. ZIP and ALPM checks alone do not verify module
+signatures or boot the VM.
+
+| Trial | Kernel | Recipe | Offline verifier |
+| --- | --- | --- | --- |
+| [R93](https://github.com/E7G/xiaomi-latte-flash_tools/releases/tag/mipad2-72-r93-tz00-lab-20261210) | [8a939526](https://github.com/E7G/linux_latte/commit/8a939526ede2b897f152d8d5265b84d79d741cff) | [fb860e80](https://github.com/E7G/xiaomi-latte-flash_tools/tree/fb860e803b5f85d82290cb731eedfb24d346cd5e) | [R93 offline](https://github.com/E7G/xiaomi-latte-flash_tools/tree/c693f078e194797b5208fc5289b60bb8adf19cdd/tools/mipad2-r93-offline) |
+| [R94](https://github.com/E7G/xiaomi-latte-flash_tools/releases/tag/mipad2-72-r94-tz00-periodic-lab-20261210) | [d521955a](https://github.com/E7G/linux_latte/commit/d521955a100c9fe02b5856d0252afaaca8a553c1) | [801fa784](https://github.com/E7G/xiaomi-latte-flash_tools/tree/801fa7842d0861e07506848d7d4b8dbebbaafdae) | [R94 offline and observer](https://github.com/E7G/xiaomi-latte-flash_tools/tree/801fa7842d0861e07506848d7d4b8dbebbaafdae/tools/mipad2-r94-thermal) |
+
+For a **new build**, each recipe checks historical build and UEFI job
+records. These commands depend on those records remaining accessible.
+A new signing key changes the hashes. Keep a kernel with its own modules.
+
+```sh
+gh workflow run build-dnx.yml -R E7G/xiaomi-latte-flash_tools \
+  --ref mipad2-72-r93-tz00-lab-20261210 -f uefi_run=48482446633
+gh workflow run build-dnx.yml -R E7G/xiaomi-latte-flash_tools \
+  --ref mipad2-72-r94-tz00-periodic-lab-20261210 -f uefi_run=48493672149
+```
+
+See also the [LPAT31 silent speaker and idle check](../kernel/AUDIO_RUNTIME_7_2.md#lpat31-digital-zero-and-runtime-idle).
+
 ## R36: validated camera candidate
 
 Build the pinned R36 source and the 7.2 USB/DNX **preview** from GitHub, without
