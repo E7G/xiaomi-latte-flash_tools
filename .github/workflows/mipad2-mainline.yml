@@ -8,6 +8,7 @@ on:
       - .github/workflows/mipad2-mainline.yml
 permissions:
   contents: read
+  actions: read
 jobs:
   kernel:
     runs-on: ubuntu-24.04
@@ -25,7 +26,15 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential bc bison flex \
             libssl-dev libelf-dev zstd clang llvm lld libclang-rt-dev xz-utils kmod \
             qemu-system-x86 ovmf busybox-static btrfs-progs cpio grub-common
+      - name: Reuse only an exact, verified PR kernel if available
+        id: replay
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir "$WORK"
+          bash kernel/mainline/arch/reuse.sh
       - name: Build from kernel.org and verify signed modules
+        if: steps.replay.outputs.reused != 'true'
         run: bash kernel/mainline/build.sh
       - name: Check menu rendering and boot this kernel without AVX or BMI
         run: |
@@ -38,7 +47,10 @@ jobs:
           fi
           bash kernel/mainline/tools/test-menu.sh
           bash kernel/mainline/tools/boot-vm.sh "$WORK"/package.*/artifacts "$WORK/efi"
-      - uses: actions/upload-artifact@v4
+      - name: Build a matching Arch initramfs, switch roots and boot LPAT31 next
+        run: |
+          bash kernel/mainline/arch/container.sh "$WORK"/package.*/artifacts "$WORK/arch"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mipad2-7.4-ml1-lab
           if-no-files-found: error
@@ -46,3 +58,4 @@ jobs:
           path: |
             ${{ runner.temp }}/latte/package.*/artifacts/
             ${{ runner.temp }}/latte/efi/
+            ${{ runner.temp }}/latte/arch/

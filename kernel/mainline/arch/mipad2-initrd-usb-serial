@@ -1,0 +1,44 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Match linux_latte's installed mipad2-usb-serial service so it can inherit ACM.
+set -eu
+vendor=$(cat /sys/class/dmi/id/sys_vendor)
+model=$(cat /sys/class/dmi/id/product_name)
+if [ "$vendor" != 'Xiaomi Inc' ] || [ "$model" != Mipad2 ]; then
+    echo 'ML1: not a Mi Pad 2; skipping early USB serial'
+    exit 0
+fi
+
+udc=dwc3.0.auto
+parent=/sys/kernel/config/usb_gadget
+g=$parent/mipad2
+tries=0
+while [ ! -d /sys/class/udc/$udc ] || [ ! -d "$parent" ]; do
+    if [ "$tries" -ge 30 ]; then
+        echo 'ML1: early ACM unavailable; continue to the normal userspace service' >&2
+        exit 0
+    fi
+    sleep 0.1
+    tries=$((tries + 1))
+done
+
+# Don't unbind a foreign gadget, or touch a previously prepared configuration.
+if [ -e "$g" ] || [ -L "$g" ]; then exit 0; fi
+for binding in "$parent"/*/UDC; do
+    if [ -r "$binding" ] && [ "$(cat "$binding")" = "$udc" ]; then exit 0; fi
+done
+mkdir "$g"
+mkdir -p "$g/strings/0x409" "$g/configs/c.1/strings/0x409" "$g/functions/acm.usb0"
+printf '0x1d6b' > "$g/idVendor"
+printf '0x0104' > "$g/idProduct"
+printf '0x0100' > "$g/bcdDevice"
+printf '0x0200' > "$g/bcdUSB"
+printf 'Linux' > "$g/strings/0x409/manufacturer"
+printf 'Mi Pad 2 USB Serial' > "$g/strings/0x409/product"
+printf 'mipad2' > "$g/strings/0x409/serialnumber"
+printf 'Serial console' > "$g/configs/c.1/strings/0x409/configuration"
+printf '250' > "$g/configs/c.1/MaxPower"
+ln -s "$g/functions/acm.usb0" "$g/configs/c.1/acm.usb0"
+printf '1' > "$g/functions/acm.usb0/console"
+printf '%s' "$udc" > "$g/UDC"
+echo 'ML1: early ACM bound'

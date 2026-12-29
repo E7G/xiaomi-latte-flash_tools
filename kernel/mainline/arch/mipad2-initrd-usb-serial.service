@@ -1,0 +1,13 @@
+[Unit]
+Description=Mi Pad 2 early USB serial console
+DefaultDependencies=no
+ConditionPathExists=/etc/initrd-release
+Wants=sys-kernel-config.mount
+After=sys-kernel-config.mount
+Before=initrd.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=6s
+ExecStart=/usr/local/libexec/mipad2-initrd-usb-serial
+StandardOutput=journal+console

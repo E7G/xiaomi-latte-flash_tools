@@ -37,7 +37,18 @@ sudo apt-get install -y build-essential git curl ca-certificates python3 bc biso
   两者都不是完整内核。改源码另建工作区；重放时选新 WORK，脚本只核验被补丁修改的文件，不扫描整棵缓存树。
 - 完整构建最后打印 `Artifacts (not installed): ...`。这个目录包含 vmlinuz、匹配的模块归档、公钥证书、配置、System.map、测试记录和校验清单。
   **同一版本名的不同构建也不能混用**：构建时自动生成签名密钥。不要发布输出树里的私钥。可复现的是源码、配置、构建步骤和验收流程，非逐字节相同的二进制。
-  脚本不写主机 /boot、/usr/lib/modules 或引导配置。无 initramfs，不能直接刷入。
+  脚本不写主机 /boot、/usr/lib/modules 或引导配置。基础构建不含 initramfs，不能直接刷入。
+
+## 生成可验证的启动镜像
+
+已有完整构建产物时，使用 Docker 一条命令生成匹配的串口 initramfs 并验收 Btrfs 切根与 GRUB 回退：
+
+```bash
+art=/替换为本次输出的/artifacts
+bash kernel/mainline/arch/container.sh "$art" "$PWD/ml1-verified"
+```
+
+详见 [Arch 启动镜像与回退验证](arch/README.md)。也可直接下载通过新流程的 GitHub 产物，使用同一份压缩包内的 arch/slot 和原始模块包。
 
 ## 验收和设备文件
 
