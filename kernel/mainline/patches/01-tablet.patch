@@ -1,0 +1,479 @@
+diff --git a/drivers/acpi/x86/utils.c b/drivers/acpi/x86/utils.c
+index 418951639f5116990115544b3c24d102205ec407..c817a3141b7949ea4ae3c3d74bc2b3ea14b92665 100644
+--- a/drivers/acpi/x86/utils.c
++++ b/drivers/acpi/x86/utils.c
+@@ -81,6 +81,45 @@ static const struct override_status_id override_status_ids[] = {
+ 		DMI_MATCH(DMI_PRODUCT_NAME, "Mipad2"),
+ 	      }),
+ 
++	/*
++	 * The Mi Pad 2 firmware hides the camera description used by the
++	 * AtomISP Linux drivers behind its OSID switch. CAM3 is the front
++	 * OV5693 and CA27 is the rear T4KA3 description with the complete
++	 * Intel camera _DSM data.
++	 */
++	PRESENT_ENTRY_PATH("\\_SB_.PCI0.I2C4.CAM3", INTEL_ATOM_AIRMONT, {
++		DMI_MATCH(DMI_SYS_VENDOR, "Xiaomi Inc"),
++		DMI_MATCH(DMI_PRODUCT_NAME, "Mipad2"),
++	      }),
++	PRESENT_ENTRY_PATH("\\_SB_.PCI0.I2C4.CA27", INTEL_ATOM_AIRMONT, {
++		DMI_MATCH(DMI_SYS_VENDOR, "Xiaomi Inc"),
++		DMI_MATCH(DMI_PRODUCT_NAME, "Mipad2"),
++	      }),
++
++	/*
++	 * The same firmware OSID switch also hides the complete RT5659 audio
++	 * codec description and the Broadcom UART Bluetooth child.  Keep the
++	 * firmware-provided resources and only override _STA so the normal ACPI
++	 * I2C / serdev enumeration paths can instantiate them.
++	 */
++	PRESENT_ENTRY_PATH("\\_SB_.PCI0.I2C2.RTK3", INTEL_ATOM_AIRMONT, {
++		DMI_MATCH(DMI_SYS_VENDOR, "Xiaomi Inc"),
++		DMI_MATCH(DMI_PRODUCT_NAME, "Mipad2"),
++	      }),
++	PRESENT_ENTRY_PATH("\\_SB_.PCI0.URT1.BTH1", INTEL_ATOM_AIRMONT, {
++		DMI_MATCH(DMI_SYS_VENDOR, "Xiaomi Inc"),
++		DMI_MATCH(DMI_PRODUCT_NAME, "Mipad2"),
++	      }),
++
++	/*
++	 * The Mi Pad 2 firmware also hides the LP8556 LCD backlight behind
++	 * its OSID switch. DD02 brightness control targets I2C2.BL02.
++	 */
++	PRESENT_ENTRY_PATH("\\_SB_.PCI0.I2C2.BL02", INTEL_ATOM_AIRMONT, {
++		DMI_MATCH(DMI_SYS_VENDOR, "Xiaomi Inc"),
++		DMI_MATCH(DMI_PRODUCT_NAME, "Mipad2"),
++	      }),
++
+ 	/*
+ 	 * Lenovo Yoga Book uses PWM2 for touch keyboard backlight control.
+ 	 * It needs to be enabled only for the Android device version (YB1-X90*
+diff --git a/drivers/hid/i2c-hid/i2c-hid-core.c b/drivers/hid/i2c-hid/i2c-hid-core.c
+index 896ce29e7647ef569fa018e977c46be1a0261384..2d3031417cc2a730ec54a962cc4b2adbc7bb7292 100644
+--- a/drivers/hid/i2c-hid/i2c-hid-core.c
++++ b/drivers/hid/i2c-hid/i2c-hid-core.c
+@@ -155,6 +155,8 @@ static const struct i2c_hid_quirks {
+ 		 I2C_HID_QUIRK_DELAY_WAKEUP_AFTER_RESUME },
+ 	{ I2C_VENDOR_ID_BLTP, I2C_PRODUCT_ID_BLTP7853,
+ 		I2C_HID_QUIRK_NO_IRQ_AFTER_RESET },
++	/* Xiaomi Mi Pad 2 touchscreen */
++	{ 0x2808, 0x509c, I2C_HID_QUIRK_BAD_INPUT_SIZE },
+ 	{ 0, 0 }
+ };
+ 
+diff --git a/drivers/platform/x86/x86-android-tablets/core.c b/drivers/platform/x86/x86-android-tablets/core.c
+index 2c262f117235b35f727960474f33f90c555d254c..2fcd6cc1c50a255bbb1c9f7a28687a6f052eac63 100644
+--- a/drivers/platform/x86/x86-android-tablets/core.c
++++ b/drivers/platform/x86/x86-android-tablets/core.c
+@@ -17,6 +17,7 @@
+ #include <linux/fwnode.h>
+ #include <linux/gpio/consumer.h>
+ #include <linux/gpio/machine.h>
++#include <linux/i2c.h>
+ #include <linux/irq.h>
+ #include <linux/module.h>
+ #include <linux/pci.h>
+@@ -178,6 +179,20 @@ static __init int match_parent(struct device *dev, const void *data)
+ 	return dev->parent == data;
+ }
+ 
++struct x86_i2c_addr_match {
++	struct i2c_adapter *adapter;
++	u16 addr;
++};
++
++static int match_i2c_client_addr(struct device *dev, const void *data)
++{
++	const struct x86_i2c_addr_match *match = data;
++	struct i2c_client *client = i2c_verify_client(dev);
++
++	return client && client->adapter == match->adapter &&
++	       client->addr == match->addr;
++}
++
+ static __init struct i2c_adapter *
+ get_i2c_adap_by_pci_parent(const struct x86_i2c_client_info *client_info)
+ {
+@@ -208,10 +223,9 @@ static __init int x86_instantiate_i2c_client(const struct x86_dev_info *dev_info
+ 	const struct x86_i2c_client_info *client_info = &dev_info->i2c_client_info[idx];
+ 	struct i2c_board_info board_info = client_info->board_info;
+ 	struct i2c_adapter *adap;
+-
+-	board_info.irq = x86_acpi_irq_helper_get(&client_info->irq_data);
+-	if (board_info.irq < 0)
+-		return board_info.irq;
++	struct device *existing;
++	struct x86_i2c_addr_match match;
++	int ret;
+ 
+ 	if (dev_info->use_pci)
+ 		adap = get_i2c_adap_by_pci_parent(client_info);
+@@ -223,13 +237,40 @@ static __init int x86_instantiate_i2c_client(const struct x86_dev_info *dev_info
+ 		return -ENODEV;
+ 	}
+ 
++	/*
++	 * ACPI may have enumerated this client with its own GPIO or GSI.
++	 * Skip the fallback before requesting or reconfiguring its IRQ.
++	 */
++	match.adapter = adap;
++	match.addr = board_info.addr;
++	existing = bus_find_device(&i2c_bus_type, NULL, &match,
++				   match_i2c_client_addr);
++	if (existing) {
++		dev_warn(&adap->dev,
++			 "I2C address 0x%02x already used by %s; skipping duplicate %s\n",
++			 board_info.addr, dev_name(existing), board_info.type);
++		put_device(existing);
++		ret = 0;
++		goto put_adap;
++	}
++
++	ret = x86_acpi_irq_helper_get(&client_info->irq_data);
++	if (ret < 0)
++		goto put_adap;
++
++	board_info.irq = ret;
+ 	i2c_clients[idx] = i2c_new_client_device(adap, &board_info);
+-	put_device(&adap->dev);
+-	if (IS_ERR(i2c_clients[idx]))
+-		return dev_err_probe(&adap->dev, PTR_ERR(i2c_clients[idx]),
+-				      "creating I2C-client %d\n", idx);
++	if (IS_ERR(i2c_clients[idx])) {
++		ret = dev_err_probe(&adap->dev, PTR_ERR(i2c_clients[idx]),
++				    "creating I2C-client %d\n", idx);
++		i2c_clients[idx] = NULL;
++		goto put_adap;
++	}
+ 
+-	return 0;
++	ret = 0;
++put_adap:
++	put_device(&adap->dev);
++	return ret;
+ }
+ 
+ static __init int x86_instantiate_spi_dev(const struct x86_dev_info *dev_info, int idx)
+@@ -456,7 +497,8 @@ static void x86_android_tablet_remove(struct platform_device *pdev)
+ 	kfree(spi_devs);
+ 
+ 	for (i = i2c_client_count - 1; i >= 0; i--)
+-		i2c_unregister_device(i2c_clients[i]);
++		if (i2c_clients[i])
++			i2c_unregister_device(i2c_clients[i]);
+ 
+ 	kfree(i2c_clients);
+ 
+diff --git a/drivers/platform/x86/x86-android-tablets/other.c b/drivers/platform/x86/x86-android-tablets/other.c
+index 0ee2531c3891cca6189a4f73578f5e857df211f0..b66708fd7e8277618e6b975c22e1bdc393450f0c 100644
+--- a/drivers/platform/x86/x86-android-tablets/other.c
++++ b/drivers/platform/x86/x86-android-tablets/other.c
+@@ -9,13 +9,16 @@
+  */
+ 
+ #include <linux/acpi.h>
++#include <linux/gpio.h>
+ #include <linux/gpio/machine.h>
+ #include <linux/gpio/property.h>
+ #include <linux/input-event-codes.h>
+ #include <linux/leds.h>
+ #include <linux/pci.h>
++#include <linux/platform_data/x86/cht-rt5659.h>
+ #include <linux/platform_device.h>
+ #include <linux/pwm.h>
++#include <linux/string.h>
+ 
+ #include <dt-bindings/leds/common.h>
+ 
+@@ -811,6 +814,23 @@ static const struct software_node *ktd2026_node_group[] = {
+ 
+ static struct pwm_device *xiaomi_mipad2_led_pwm;
+ 
++/*
++ * The firmware exposes this controller as FTSC1000 / PNP0C50, but returns
++ * _STA == 0 when Xiaomi's Android EFI loader did not set TCPL to 3. Recreate
++ * the I2C-HID description from the DSDT resources in that case.
++ */
++static const struct property_entry xiaomi_mipad2_touchscreen_props[] = {
++	PROPERTY_ENTRY_GPIO("reset-gpios", &cherryview_gpiochip_nodes[1],
++			    20, GPIO_ACTIVE_LOW),
++	PROPERTY_ENTRY_U32("hid-descr-addr", 0x0000),
++	PROPERTY_ENTRY_U32("post-reset-deassert-delay-ms", 120),
++	{ }
++};
++
++static const struct software_node xiaomi_mipad2_touchscreen_node = {
++	.properties = xiaomi_mipad2_touchscreen_props,
++};
++
+ static int xiaomi_mipad2_brightness_set(struct led_classdev *led_cdev,
+ 					enum led_brightness val)
+ {
+@@ -824,9 +844,97 @@ static int xiaomi_mipad2_brightness_set(struct led_classdev *led_cdev,
+ 	return pwm_apply_might_sleep(xiaomi_mipad2_led_pwm, &state);
+ }
+ 
++/* 小米平板2没有设备树提供这些信息。ACPI只注册了这个设备 */
++static const struct software_node rt5659_swnode = {
++	.name = "rt5659",
++	.properties = (const struct property_entry[]) {
++		PROPERTY_ENTRY_U32("realtek,jd-src", 1),
++		PROPERTY_ENTRY_GPIO("ldo1-en-gpios", &cherryview_gpiochip_nodes[0],
++				    81, GPIO_ACTIVE_HIGH),
++		PROPERTY_ENTRY_GPIO("reset-gpios", &cherryview_gpiochip_nodes[1],
++				    46, GPIO_ACTIVE_HIGH),
++		{ }
++	},
++};
++
++/* Match the three attempts and 20 ms delay used by Xiaomi's Android driver. */
++static const struct property_entry xiaomi_mipad2_bq27520_props[] = {
++	PROPERTY_ENTRY_STRING_ARRAY_LEN("supplied-from", bq25890_psy, 1),
++	PROPERTY_ENTRY_U32("i2c-transfer-attempts", 3),
++	PROPERTY_ENTRY_U32("i2c-retry-delay-ms", 20),
++	{ }
++};
++
++static const struct software_node xiaomi_mipad2_bq27520_node = {
++	.properties = xiaomi_mipad2_bq27520_props,
++};
++
++static int match_mipad2_bq27520_client(struct device *dev, const void *data)
++{
++	struct acpi_device *adev;
++
++	if (!i2c_verify_client(dev))
++		return 0;
++
++	adev = ACPI_COMPANION(dev);
++	return adev && acpi_dev_hid_uid_match(adev, "TXN27520", NULL);
++}
++
++static void xiaomi_mipad2_remove_rt5659_node(void *data)
++{
++	struct device *client_dev = data;
++	struct fwnode_handle *fwnode;
++
++	device_lock(client_dev);
++	fwnode = dev_fwnode(client_dev);
++	if (fwnode && to_software_node(fwnode->secondary) == &rt5659_swnode)
++		device_remove_software_node(client_dev);
++	device_unlock(client_dev);
++	put_device(client_dev);
++}
++
++static void __init xiaomi_mipad2_init_rt5659(struct device *dev)
++{
++	struct fwnode_handle *fwnode;
++	struct device *client_dev;
++	int ret;
++
++	client_dev = cht_rt5659_find_codec(true);
++	if (IS_ERR(client_dev)) {
++		dev_warn(dev, "finding RT5659 I2C client failed: %ld\n",
++			 PTR_ERR(client_dev));
++		return;
++	}
++
++	/* Keep the ACPI primary and any existing secondary node intact. */
++	device_lock(client_dev);
++	fwnode = dev_fwnode(client_dev);
++	if (!device_is_registered(client_dev) || !fwnode)
++		ret = -ENODEV;
++	else if (!IS_ERR_OR_NULL(fwnode->secondary))
++		ret = -EBUSY;
++	else
++		ret = device_add_software_node(client_dev, &rt5659_swnode);
++	device_unlock(client_dev);
++	if (ret) {
++		dev_warn(dev, "adding RT5659 board properties failed: %d\n", ret);
++		put_device(client_dev);
++		return;
++	}
++
++	/* Keep the bus reference until detach, including probe failure. */
++	ret = devm_add_action_or_reset(dev, xiaomi_mipad2_remove_rt5659_node,
++				       client_dev);
++	if (ret)
++		dev_warn(dev, "registering RT5659 property cleanup failed: %d\n", ret);
++}
++
+ static int __init xiaomi_mipad2_init(struct device *dev)
+ {
++	struct device *client_dev;
++	struct i2c_client *client;
+ 	struct led_classdev *led_cdev;
++	int ret;
+ 
+ 	xiaomi_mipad2_led_pwm = devm_pwm_get(dev, "pwm_soc_lpss_2");
+ 	if (IS_ERR(xiaomi_mipad2_led_pwm))
+@@ -843,7 +951,39 @@ static int __init xiaomi_mipad2_init(struct device *dev)
+ 	/* Turn LED off during suspend */
+ 	led_cdev->flags = LED_CORE_SUSPENDRESUME;
+ 
+-	return devm_led_classdev_register(dev, led_cdev);
++	ret = devm_led_classdev_register(dev, led_cdev);
++	if (ret)
++		return dev_err_probe(dev, ret, "registering LED\n");
++
++	/*
++	 * Xiaomi's firmware exposes the BQ27520 as TXN27520:00. The generic
++	 * bq27xxx driver does not know this board-specific alias, while creating
++	 * a second client at 0x55 would collide with the ACPI-created one. Reuse
++	 * the existing client, fix its I2C type and add the charger relationship
++	 * before reprobe so the normal bq27520 driver binds and keeps the expected
++	 * bq27520-0 power-supply name.
++	 */
++	client_dev = bus_find_device(&i2c_bus_type, NULL, NULL,
++				     match_mipad2_bq27520_client);
++	if (client_dev) {
++		client = to_i2c_client(client_dev);
++		strscpy(client->name, "bq27520", sizeof(client->name));
++		ret = device_add_software_node(&client->dev, &xiaomi_mipad2_bq27520_node);
++		if (ret && ret != -EEXIST)
++			dev_warn(dev, "adding BQ27520 properties failed: %d\n", ret);
++		else {
++			ret = device_reprobe(&client->dev);
++			if (ret)
++				dev_warn(dev, "reprobing BQ27520 failed: %d\n", ret);
++		}
++		put_device(client_dev);
++	} else {
++		dev_warn(dev, "TXN27520 ACPI I2C client not found\n");
++	}
++
++	xiaomi_mipad2_init_rt5659(dev);
++
++	return 0;
+ }
+ 
+ /*
+@@ -855,14 +995,38 @@ static int __init xiaomi_mipad2_init(struct device *dev)
+  */
+ static const struct x86_i2c_client_info xiaomi_mipad2_i2c_clients[] __initconst = {
+ 	{
+-		/* BQ27520 fuel-gauge */
++		/* FTSC1000 FocalTech I2C-HID touchscreen */
+ 		.board_info = {
+-			.type = "bq27520",
+-			.addr = 0x55,
+-			.dev_name = "bq27520",
+-			.swnode = &fg_bq25890_supply_node,
++			.type = "hid-over-i2c",
++			.addr = 0x38,
++			.dev_name = "FTSC1000",
++			.swnode = &xiaomi_mipad2_touchscreen_node,
++		},
++		.adapter_path = "\\_SB_.PCI0.I2C6",
++		.irq_data = {
++			.type = X86_ACPI_IRQ_TYPE_GPIOINT,
++			.chip = "INT33FF:03",
++			.index = 77,
++			.trigger = ACPI_LEVEL_SENSITIVE,
++			.polarity = ACPI_ACTIVE_LOW,
++			.con_id = "FTSC1000_irq",
+ 		},
+-		.adapter_path = "\\_SB_.PCI0.I2C1",
++	}, {
++		/* TFA9890A audio amplifier */
++		.board_info = {
++			.type = "tfa9890",
++			.addr = 0x34,
++			.dev_name = "tfa9890:00",
++		},
++		.adapter_path = "\\_SB_.PCI0.I2C2",
++	}, {
++		/* TFA9890A audio amplifier */
++		.board_info = {
++			.type = "tfa9890",
++			.addr = 0x37,
++			.dev_name = "tfa9890:01",
++		},
++		.adapter_path = "\\_SB_.PCI0.I2C2",
+ 	}, {
+ 		/* KTD2026 RGB notification LED controller */
+ 		.board_info = {
+@@ -872,12 +1036,13 @@ static const struct x86_i2c_client_info xiaomi_mipad2_i2c_clients[] __initconst
+ 			.swnode = &ktd2026_node,
+ 		},
+ 		.adapter_path = "\\_SB_.PCI0.I2C3",
+-	},
++	}, 
+ };
+ 
+ const struct x86_dev_info xiaomi_mipad2_info __initconst = {
+ 	.i2c_client_info = xiaomi_mipad2_i2c_clients,
+ 	.i2c_client_count = ARRAY_SIZE(xiaomi_mipad2_i2c_clients),
+ 	.swnode_group = ktd2026_node_group,
++	.gpiochip_type = X86_GPIOCHIP_CHERRYVIEW,
+ 	.init = xiaomi_mipad2_init,
+ };
+diff --git a/include/linux/platform_data/x86/cht-rt5659.h b/include/linux/platform_data/x86/cht-rt5659.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..5892efde68ed09799b78ddcd4f17ae9e0b04207b
+--- /dev/null
++++ b/include/linux/platform_data/x86/cht-rt5659.h
+@@ -0,0 +1,63 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _LINUX_PLATFORM_DATA_X86_CHT_RT5659_H
++#define _LINUX_PLATFORM_DATA_X86_CHT_RT5659_H
++
++#include <linux/acpi.h>
++#include <linux/i2c.h>
++
++struct cht_rt5659_lookup {
++	acpi_handle handle;
++	struct device *codec;
++};
++
++static inline int cht_rt5659_match_codec(struct device *dev, void *data)
++{
++	struct cht_rt5659_lookup *lookup = data;
++	struct acpi_device *adev;
++
++	if (!i2c_verify_client(dev))
++		return 0;
++
++	/* Board-created I2C clients may have no ACPI companion. */
++	adev = ACPI_COMPANION(dev);
++	if (!adev || !acpi_dev_hid_uid_match(adev, "10EC5659", NULL) ||
++	    (lookup->handle && ACPI_HANDLE(dev) != lookup->handle))
++		return 0;
++
++	if (lookup->codec)
++		return -ENOTUNIQ;
++
++	lookup->codec = get_device(dev);
++	return 0;
++}
++
++/* Return the referenced I2C client device, or an error pointer. */
++static inline struct device *cht_rt5659_find_codec(bool mipad2)
++{
++	struct cht_rt5659_lookup lookup = {};
++	acpi_handle handle;
++	int ret;
++
++	/*
++	 * The Mi Pad 2 _STA override exposes this physical codec. Prefer
++	 * the namespace path over an enumeration suffix such as :01.
++	 */
++	if (mipad2 && ACPI_SUCCESS(acpi_get_handle(NULL,
++						  "\\_SB_.PCI0.I2C2.RTK3",
++						  &handle)))
++		lookup.handle = handle;
++
++	ret = bus_for_each_dev(&i2c_bus_type, NULL, &lookup,
++			       cht_rt5659_match_codec);
++	if (ret) {
++		put_device(lookup.codec);
++		return ERR_PTR(ret);
++	}
++
++	if (!lookup.codec)
++		return ERR_PTR(-EPROBE_DEFER);
++
++	return lookup.codec;
++}
++
++#endif

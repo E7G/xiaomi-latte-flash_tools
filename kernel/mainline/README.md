@@ -1,0 +1,88 @@
+# 小米平板 2：从标准 Linux 7.4 构建 ML1
+
+**实验版，不是刷机包。** 从 [kernel.org 的 linux-7.4.tar.xz](https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.4.tar.xz) 开始，
+自动套用 7 组设备补丁和一份精简配置，不用克隆定制 Linux 树或安装 CachyOS。
+这不是“原版内核零补丁支持”，也不代表补丁已进入上游。仅适用于这里锁定的 7.4，不自动追踪新版。
+
+## 一条构建命令
+
+在 x86_64 Linux 或 WSL2 的 Linux 文件系统中，以普通用户在本仓库根目录执行：
+
+```bash
+bash kernel/mainline/build.sh
+```
+
+**首次使用**：若还没有仓库，先取本预览分支；若用下方本地源码归档，解压进入含 `kernel/` 的目录即可。
+
+```bash
+git clone --depth=1 --branch feat/mipad2-mainline-7.4 https://github.com/E7G/xiaomi-latte-flash_tools.git
+cd xiaomi-latte-flash_tools
+```
+
+Ubuntu 24.04 依赖（最后一行仅供启动和菜单测试）：
+
+```bash
+sudo apt-get update
+sudo apt-get install -y build-essential git curl ca-certificates python3 bc bison flex \
+  libssl-dev openssl libelf-dev zstd clang llvm lld libclang-rt-dev xz-utils kmod util-linux \
+  qemu-system-x86 ovmf busybox-static btrfs-progs cpio grub-common
+```
+
+- 默认并行 4，内存紧张可用 `JOBS=2 bash kernel/mainline/build.sh`。默认缓存为
+  `~/.cache/mipad2/7.4.0-mipad2-ml1`。用 `WORK=/绝对路径` 指定独立目录，不要有空格，不要和手工改过的源码树共用。
+- 已有官方包可设 `TARBALL=/绝对路径/linux-7.4.tar.xz`，同样校验 SHA-256
+  `59e4a4492710120c2bbbb4308a230137d40e5c3addfda656ef443153f02c5db6`。
+- 只想得到已适配的源码和配置：`bash kernel/mainline/build.sh prepare`。
+  快速回归（10 组主机测试和 49 个目标文件，不做链接）：`bash kernel/mainline/build.sh check`。
+  两者都不是完整内核。改源码另建工作区；重放时选新 WORK，脚本只核验被补丁修改的文件，不扫描整棵缓存树。
+- 完整构建最后打印 `Artifacts (not installed): ...`。这个目录包含 vmlinuz、匹配的模块归档、公钥证书、配置、System.map、测试记录和校验清单。
+  **同一版本名的不同构建也不能混用**：构建时自动生成签名密钥。不要发布输出树里的私钥。可复现的是源码、配置、构建步骤和验收流程，非逐字节相同的二进制。
+  脚本不写主机 /boot、/usr/lib/modules 或引导配置。无 initramfs，不能直接刷入。
+
+## 验收和设备文件
+
+```bash
+art=/替换为本次输出的/artifacts
+(cd "$art" && sha256sum -c SHA256SUMS)
+bash kernel/mainline/tools/test-menu.sh
+bash kernel/mainline/tools/boot-vm.sh "$art" "$art/../efi"
+```
+
+最后一条需要**尚不存在**的证据目录；Arch 可设 `OVMF_DIR=/usr/share/edk2/x64`。
+虚拟机使用 TCG、OVMF、临时 Btrfs 和测试 initramfs，不接主机磁盘。禁用 AVX/AVX2/BMI1/BMI2，
+强制模块签名，装入 veth、brcmutil、cfg80211、brcmfmac。成功标记为
+`LATTE_EFI_BTRFS_OK 7.4.0-mipad2-ml1`。下次只核对已有证据可执行
+`(cd "$art" && sha256sum -c ../efi/tested.sha256)`。同源校验清单用于检测损坏，不能替代可信的下载来源。
+
+已有正常工作的 LPAT31 系统优先保留原有固件和用户空间配置。新系统按需执行：
+
+```bash
+python3 kernel/mainline/support.py
+# 或离线：python3 kernel/mainline/support.py --local /path/to/linux_latte/fix_file
+```
+
+只生成新的 `latte-support-*` 目录，逐个校验 Wi-Fi NVRAM、蓝牙、相机、音频 UCM 共 8 个文件；不覆盖系统文件。
+另需发行版对应的固件和无线法规库，包括 `brcm/brcmfmac4356-pcie.bin`、`intel/fw_sst_22a8.bin` 和 `regulatory.db`。
+不要把相机模块加载配置或可选功放配置当成硬件验收。内核及 GitHub 构建产物不捆绑这些外部文件。
+
+## 已有 LPAT31 的机器
+
+`sudo bash kernel/mainline/tools/preflight.sh` **只读**，仅适用于项目原有的 Mi Pad 2 实验布局
+（Btrfs @、独立 ESP、LPAT31 默认、USB 恢复串口、外接供电、电量至少 50%）。
+不满足时停止，不要为通过检查而改动已有回退项。
+`tools/menu.py` 只根据校验过的 LPAT31 配置和根 UUID 输出独立菜单文本，不安装、不选择启动项。
+实机试验仍需准备与同批模块匹配的独立串口 initramfs、校验 GRUB 读回及单次回退。
+模块 CMS 签名不是 UEFI Secure Boot 签名。**目前不要用 ML1 替换 LPAT31，也不要复用旧试验脚本或旧 initramfs。**
+
+## 移植与实测边界
+
+- 移植依据：[linux_latte 785e54a](https://github.com/E7G/linux_latte/tree/785e54aeaabd9ff33d748ec4307823cddcbe32b4)
+  相对于 Linux 7.2.15 的设备改动。按平板枚举、显示、电源、传感器、音频、相机、USB 分组，
+  不引入整套下游调度器。含通用驱动改动，不能当作只改变 DMI 匹配的通用发行版内核。
+  7.4 端处理了 IIO 符号命名空间等接口差异。更新基线需重新审查每一组、重建散列和验证模块集合。
+- 本地 ML1：独立干净回放 77 个文件散列吻合、115 项配置、10 组主机测试、49 个驱动目标通过。
+  移植工作树完整构建（Clang/LLD 23.1.7）与回放配置一致，37 个模块通过 ABI、CMS 验证并拒绝篡改；
+  UEFI 虚拟机成功启动。ThinLTO 有 4 项栈帧超过 1024 字节的警告：
+  sh_css_param_update_isp_params、HUF_readCTable、do_sys_poll、bpf_struct_ops_desc_init。
+  最小 VM 没有 regulatory.db，未做无线连接测试。
+- 尚无 ML1 实机启动结论。虚拟机不测试真实 eMMC、触摸、背光、Wi-Fi、音频、相机、充放电、待机或串口恢复。

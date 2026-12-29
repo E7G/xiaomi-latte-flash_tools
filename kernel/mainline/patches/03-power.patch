@@ -1,0 +1,3115 @@
+diff --git a/drivers/acpi/pmic/Kconfig b/drivers/acpi/pmic/Kconfig
+index f84b8f6038dca498f6ab6248bfadce88732c40da..b5c46713c1e9a8e82f69bdfcaf9518a30293a604 100644
+--- a/drivers/acpi/pmic/Kconfig
++++ b/drivers/acpi/pmic/Kconfig
+@@ -50,6 +50,15 @@ config CHT_DC_TI_PMIC_OPREGION
+ 
+ endif	# PMIC_OPREGION
+ 
++config INTEL_CHTWC_THERMAL
++	tristate "Intel Cherry Trail Whiskey Cove board temperature sensors"
++	depends on THERMAL && IIO_CHT_WC_ADC
++	help
++	  Export the three calibrated Xiaomi Mi Pad 2 board thermistors as
++	  thermal zones. The PMIC thermal IRQ is enabled only if all enabled
++	  sources have a supported consumer. Firmware trip thresholds and
++	  autonomous monitoring settings are left to their existing owners.
++
+ config TPS68470_PMIC_OPREGION
+ 	bool "ACPI operation region support for TPS68470 PMIC"
+ 	depends on INTEL_SKL_INT3472
+diff --git a/drivers/acpi/pmic/Makefile b/drivers/acpi/pmic/Makefile
+index cd072c64920c66eccfcfdbbbe55e5711a8aa8acd..2e81321f1d9934c9811e3d9d4783d1bda12a14af 100644
+--- a/drivers/acpi/pmic/Makefile
++++ b/drivers/acpi/pmic/Makefile
+@@ -6,5 +6,6 @@ obj-$(CONFIG_CHTCRC_PMIC_OPREGION)	+= intel_pmic_chtcrc.o
+ obj-$(CONFIG_XPOWER_PMIC_OPREGION)	+= intel_pmic_xpower.o
+ obj-$(CONFIG_BXT_WC_PMIC_OPREGION)	+= intel_pmic_bxtwc.o
+ obj-$(CONFIG_CHT_WC_PMIC_OPREGION)	+= intel_pmic_chtwc.o
++obj-$(CONFIG_INTEL_CHTWC_THERMAL)	+= intel_pmic_chtwc_thermal.o
+ obj-$(CONFIG_CHT_DC_TI_PMIC_OPREGION)	+= intel_pmic_chtdc_ti.o
+ obj-$(CONFIG_TPS68470_PMIC_OPREGION)	+= tps68470_pmic.o
+diff --git a/drivers/acpi/pmic/chtwc_thermal_irq.h b/drivers/acpi/pmic/chtwc_thermal_irq.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..53fa9a2457aa42a7fa41ec7be9cd18dde3118bc9
+--- /dev/null
++++ b/drivers/acpi/pmic/chtwc_thermal_irq.h
+@@ -0,0 +1,88 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Board ALERT capture/notification protocol; no hardware enable policy. */
++#ifndef CHTWC_THERMAL_IRQ_H
++#define CHTWC_THERMAL_IRQ_H
++
++#include <linux/errno.h>
++#include <linux/types.h>
++
++#define CHTWC_THERMAL_BOARD_IRQS 0x77
++#define CHTWC_THERMAL_STATUS 0x6e04
++#define CHTWC_THERMAL_LEVELS 0x4f19
++
++struct chtwc_thermal_event {
++	u8 pending;
++	u8 levels;
++};
++
++/* Caller holds a short queue-only spinlock, NEVER the ADC/owner mutex. */
++struct chtwc_thermal_pending {
++	struct chtwc_thermal_event event;
++	bool stopping;
++};
++
++/* Coalesced latest level per pending bit, NOT a count/history of crossings. */
++static inline int chtwc_thermal_record(struct chtwc_thermal_pending *queue,
++		unsigned int pending, unsigned int levels)
++{
++	if (!queue || pending & ~CHTWC_THERMAL_BOARD_IRQS)
++		return -EINVAL;
++	if (queue->stopping)
++		return -ESHUTDOWN;
++	queue->event.levels = (queue->event.levels & ~pending) | (levels & pending);
++	queue->event.pending |= pending;
++	return 0;
++}
++
++/* Called under the same queue spinlock; consumer processes copy after unlock. */
++static inline bool chtwc_thermal_take(struct chtwc_thermal_pending *queue,
++		struct chtwc_thermal_event *event)
++{
++	if (!queue || !event || !queue->event.pending)
++		return false;
++	*event = queue->event;
++	queue->event.pending = 0;
++	queue->event.levels = 0;
++	return true;
++}
++
++struct chtwc_thermal_irq_io {
++	void *context;
++	int (*read)(void *, unsigned int, unsigned int *);
++	int (*write)(void *, unsigned int, unsigned int);
++	/* Bounded immutable copy + schedule_work; no allocation or owner mutex. */
++	int (*record)(void *, unsigned int, unsigned int);
++};
++
++/*
++ * Nested THRM handler: never waits for ADC ownership or calls AML/thermal core.
++ * Record BEFORE W1C: a write returning an error may still have cleared status.
++ * On ack failure the snapshot remains queued (later delivery may be duplicate).
++ * Returns 1 if captured, 0 if no owned pending source, negative errno on error.
++ * Capturing only six board bits does not establish sole ownership of the parent
++ * THRM source: other thermal sources MUST have an owner before enabling it.
++ */
++static inline int chtwc_thermal_capture(struct chtwc_thermal_irq_io *io)
++{
++	unsigned int status, pending, levels;
++	int ret;
++
++	if (!io || !io->read || !io->write || !io->record)
++		return -EINVAL;
++	ret = io->read(io->context, CHTWC_THERMAL_STATUS, &status);
++	if (ret)
++		return ret;
++	pending = status & CHTWC_THERMAL_BOARD_IRQS;
++	if (!pending)
++		return 0;
++	ret = io->read(io->context, CHTWC_THERMAL_LEVELS, &levels);
++	if (ret)
++		return ret;
++	ret = io->record(io->context, pending, levels & pending);
++	if (ret)
++		return ret;
++	ret = io->write(io->context, CHTWC_THERMAL_STATUS, pending);
++	return ret ? ret : 1;
++}
++
++#endif
+diff --git a/drivers/acpi/pmic/chtwc_thermal_route.h b/drivers/acpi/pmic/chtwc_thermal_route.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..13b71c3fbee7409fe27c70b7dc30ef463a2e9b4b
+--- /dev/null
++++ b/drivers/acpi/pmic/chtwc_thermal_route.h
+@@ -0,0 +1,109 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* CHT thermal source ownership; no registration or hardware writes. */
++#ifndef CHTWC_THERMAL_ROUTE_H
++#define CHTWC_THERMAL_ROUTE_H
++
++#include <linux/errno.h>
++#include <linux/types.h>
++
++enum chtwc_thermal_owner {
++	CHTWC_THERMAL_SYS0 = 0,
++	CHTWC_THERMAL_SYS1,
++	CHTWC_THERMAL_SYS2,
++	CHTWC_THERMAL_DIE,
++	CHTWC_THERMAL_BAT0,
++	CHTWC_THERMAL_BAT1,
++	CHTWC_THERMAL_BATZONE,
++	CHTWC_THERMAL_OWNERS,
++};
++
++/* Bank order: THRM0, THRM1, THRM2, THRM3. Level bit meanings are separate. */
++static const u16 chtwc_thermal_status_regs[] = {0x6e04, 0x6e05, 0x6e06, 0x6ed9};
++static const u16 chtwc_thermal_mask_regs[] = {0x6e0d, 0x6e12, 0x6e13, 0x6eda};
++
++/*
++ * Windows CHT d7a8: SYS0..2/die span THRM0, THRM1 and THRM3.
++ * Windows d164: BAT0/BAT1 SHARE THRM1 bit4, plus separate THRM2 fields.
++ * Android WC_THRMIRQ1/MTHRMIRQ1 and PMIC_INT_BZIRQ establish BATZONE bit7.
++ * A shared source requires ALL recipients ready, not merely one of them.
++ */
++static const u8 chtwc_thermal_owner_sources[CHTWC_THERMAL_OWNERS][4] = {
++	{0x11, 0x01, 0x00, 0x10},
++	{0x22, 0x02, 0x00, 0x20},
++	{0x44, 0x04, 0x00, 0x40},
++	{0x08, 0x08, 0x00, 0x80},
++	{0x00, 0x10, 0x41, 0x00},
++	{0x00, 0x10, 0x82, 0x00},
++	{0x00, 0x80, 0x00, 0x00},
++};
++
++struct chtwc_thermal_route {
++	u8 acknowledge[4];
++	u8 missing[4];
++	u8 recipients;
++};
++
++/*
++ * Pure planning: caller snapshots masked status and records delivery to EVERY
++ * recipient BEFORE issuing any W1C. On any unowned enabled source, all planned
++ * acknowledgements remain zero. This is not an atomic hardware snapshot or a
++ * lifetime guarantee: the single owner must serialize registration/PM/masks.
++ */
++static inline int chtwc_thermal_plan(const u8 status[4], const u8 masks[4],
++		unsigned int ready, struct chtwc_thermal_route *plan)
++{
++	struct chtwc_thermal_route result = {0};
++	unsigned int bank, bit, owner, required, pending;
++	bool missing = false;
++
++	if (!status || !masks || !plan || ready & ~((1U << CHTWC_THERMAL_OWNERS) - 1))
++		return -EINVAL;
++	for (bank = 0; bank < 4; bank++) {
++		pending = status[bank] & ~masks[bank];
++		for (bit = 1; bit <= 0x80; bit <<= 1) {
++			if (!(pending & bit))
++				continue;
++			required = 0;
++			for (owner = 0; owner < CHTWC_THERMAL_OWNERS; owner++)
++				if (chtwc_thermal_owner_sources[owner][bank] & bit)
++					required |= 1U << owner;
++			if (!required || (required & ready) != required) {
++				result.missing[bank] |= bit;
++				missing = true;
++			} else {
++				result.acknowledge[bank] |= bit;
++				result.recipients |= required;
++			}
++		}
++	}
++	if (missing) {
++		for (bank = 0; bank < 4; bank++)
++			result.acknowledge[bank] = 0;
++		result.recipients = 0;
++	}
++	*plan = result;
++	return missing ? -ENXIO : 0;
++}
++
++/* Require at least one enabled source, with every enabled source owned.
++ * Reserved bits are checked if they actually assert.
++ */
++static inline int chtwc_thermal_ownership_ready(const u8 masks[4],
++		unsigned int ready)
++{
++	struct chtwc_thermal_route plan;
++	u8 status[4] = {0};
++	unsigned int bank, owner;
++	int ret;
++
++	for (bank = 0; bank < 4; bank++)
++		for (owner = 0; owner < CHTWC_THERMAL_OWNERS; owner++)
++			status[bank] |= chtwc_thermal_owner_sources[owner][bank];
++	ret = chtwc_thermal_plan(status, masks, ready, &plan);
++	if (ret)
++		return ret;
++
++	return plan.recipients ? 0 : -ENODATA;
++}
++
++#endif
+diff --git a/drivers/acpi/pmic/chtwc_thermal_transport.h b/drivers/acpi/pmic/chtwc_thermal_transport.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..2d9e7b66112b4606754b4a9df3a1452e4c0f68eb
+--- /dev/null
++++ b/drivers/acpi/pmic/chtwc_thermal_transport.h
+@@ -0,0 +1,239 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Full-bank capture/fanout transport; does not bind or enable hardware. */
++#ifndef CHTWC_THERMAL_TRANSPORT_H
++#define CHTWC_THERMAL_TRANSPORT_H
++
++#include <linux/container_of.h>
++#include <linux/mutex.h>
++#include <linux/spinlock.h>
++#include <linux/workqueue.h>
++
++#include "chtwc_thermal_route.h"
++
++/* Coalesced raw pending bits, not levels, edge counts or temperatures. */
++struct chtwc_thermal_packet {
++	u8 pending[4];
++	u8 recipients;
++	u64 sequence;
++};
++
++struct chtwc_thermal_consumer {
++	void *context;
++	void (*notify)(void *, const struct chtwc_thermal_packet *);
++};
++
++struct chtwc_thermal_transport {
++	spinlock_t lock;
++	struct mutex lifecycle;
++	struct work_struct work;
++	struct chtwc_thermal_consumer consumers[CHTWC_THERMAL_OWNERS];
++	struct chtwc_thermal_packet pending;
++	void *context;
++	int (*read)(void *, unsigned int, unsigned int *);
++	int (*write)(void *, unsigned int, unsigned int);
++	u64 sequence;
++	u8 ready;
++	bool stopping, faulted;
++	bool active; /* lifecycle only */
++};
++
++static void chtwc_thermal_transport_run(struct work_struct *work)
++{
++	struct chtwc_thermal_transport *transport =
++		container_of(work, struct chtwc_thermal_transport, work);
++	struct chtwc_thermal_packet packet;
++	unsigned long flags;
++	unsigned int owner;
++
++	spin_lock_irqsave(&transport->lock, flags);
++	packet = transport->pending;
++	transport->pending = (struct chtwc_thermal_packet){0};
++	spin_unlock_irqrestore(&transport->lock, flags);
++	/* Consumer slots cannot change until stop has drained accepted packets.
++	 * Deliver every recipient even when stop starts during this fanout.
++	 */
++	for (owner = 0; owner < CHTWC_THERMAL_OWNERS; owner++)
++		if (packet.recipients & (1U << owner))
++			transport->consumers[owner].notify(
++				transport->consumers[owner].context, &packet);
++}
++
++static inline int chtwc_thermal_transport_init(struct chtwc_thermal_transport *transport,
++		void *context, int (*read)(void *, unsigned int, unsigned int *),
++		int (*write)(void *, unsigned int, unsigned int))
++{
++	if (!transport || !read || !write)
++		return -EINVAL;
++	*transport = (struct chtwc_thermal_transport){0};
++	spin_lock_init(&transport->lock);
++	mutex_init(&transport->lifecycle);
++	INIT_WORK(&transport->work, chtwc_thermal_transport_run);
++	transport->context = context;
++	transport->read = read;
++	transport->write = write;
++	transport->stopping = true;
++	disable_work(&transport->work);
++	return 0;
++}
++
++/* Process context, inactive/drained only. NULL notify unregisters a slot.
++ * Never call lifecycle APIs from notify or with a callback-needed lock held.
++ */
++static inline int chtwc_thermal_transport_consumer(struct chtwc_thermal_transport *transport,
++		unsigned int owner, void *context,
++		void (*notify)(void *, const struct chtwc_thermal_packet *))
++{
++	unsigned long flags;
++	int ret = 0;
++
++	if (owner >= CHTWC_THERMAL_OWNERS)
++		return -EINVAL;
++	mutex_lock(&transport->lifecycle);
++	spin_lock_irqsave(&transport->lock, flags);
++	if (transport->active || transport->pending.recipients)
++		ret = -EBUSY;
++	else {
++		transport->consumers[owner] = (struct chtwc_thermal_consumer){context, notify};
++		if (notify)
++			transport->ready |= 1U << owner;
++		else
++			transport->ready &= ~(1U << owner);
++	}
++	spin_unlock_irqrestore(&transport->lock, flags);
++	mutex_unlock(&transport->lifecycle);
++	return ret;
++}
++
++/* Owner must keep IRQ producers quiescent and serialize hardware mask writers
++ * during start. Checks masks; never changes a mask or monitor enable itself.
++ */
++static inline int chtwc_thermal_transport_start(struct chtwc_thermal_transport *transport)
++{
++	u8 masks[4];
++	unsigned int bank, value;
++	unsigned long flags;
++	int ret = 0;
++
++	mutex_lock(&transport->lifecycle);
++	if (transport->active) {
++		spin_lock_irqsave(&transport->lock, flags);
++		ret = transport->faulted ? -EIO : 0;
++		spin_unlock_irqrestore(&transport->lock, flags);
++		goto unlock;
++	}
++	if (transport->pending.recipients) {
++		ret = -EUCLEAN;
++		goto unlock;
++	}
++	for (bank = 0; bank < 4; bank++) {
++		ret = transport->read(transport->context, chtwc_thermal_mask_regs[bank], &value);
++		if (ret)
++			goto unlock;
++		masks[bank] = value;
++	}
++	ret = chtwc_thermal_ownership_ready(masks, transport->ready);
++	if (ret)
++		goto unlock;
++	enable_work(&transport->work);
++	spin_lock_irqsave(&transport->lock, flags);
++	transport->faulted = false;
++	transport->stopping = false;
++	spin_unlock_irqrestore(&transport->lock, flags);
++	transport->active = true;
++unlock:
++	mutex_unlock(&transport->lifecycle);
++	return ret;
++}
++
++/* Nested threaded-IRQ context, serialized by the single hardware IRQ owner.
++ * No owner/lifecycle mutex. Snapshot masks/status, queue immutable fanout to
++ * ALL recipients, then W1C once per bank. On ack error the copy survives.
++ * The caller must quarantine/recover its owned IRQ on negative return; this
++ * layer never disables another protection or touches a parent mask itself.
++ */
++static inline int chtwc_thermal_transport_capture(struct chtwc_thermal_transport *transport)
++{
++	struct chtwc_thermal_route plan;
++	u8 masks[4], status[4], ready;
++	unsigned int bank, value;
++	unsigned long flags;
++	int ret;
++
++	spin_lock_irqsave(&transport->lock, flags);
++	ret = transport->stopping ? -ESHUTDOWN : transport->faulted ? -EIO : 0;
++	ready = transport->ready;
++	spin_unlock_irqrestore(&transport->lock, flags);
++	if (ret)
++		return ret;
++	for (bank = 0; bank < 4; bank++) {
++		ret = transport->read(transport->context, chtwc_thermal_mask_regs[bank], &value);
++		if (ret)
++			goto fault;
++		masks[bank] = value;
++		ret = transport->read(transport->context, chtwc_thermal_status_regs[bank], &value);
++		if (ret)
++			goto fault;
++		status[bank] = value;
++	}
++	ret = chtwc_thermal_plan(status, masks, ready, &plan);
++	if (ret)
++		goto fault;
++	if (!plan.recipients)
++		return 0;
++	spin_lock_irqsave(&transport->lock, flags);
++	if (transport->stopping) {
++		spin_unlock_irqrestore(&transport->lock, flags);
++		return -ESHUTDOWN;
++	}
++	for (bank = 0; bank < 4; bank++)
++		transport->pending.pending[bank] |= plan.acknowledge[bank];
++	transport->pending.recipients |= plan.recipients;
++	transport->pending.sequence = ++transport->sequence;
++	schedule_work(&transport->work);
++	spin_unlock_irqrestore(&transport->lock, flags);
++	for (bank = 0; bank < 4; bank++) {
++		if (!plan.acknowledge[bank])
++			continue;
++		ret = transport->write(transport->context, chtwc_thermal_status_regs[bank],
++				       plan.acknowledge[bank]);
++		if (ret)
++			goto fault;
++	}
++	return 1;
++fault:
++	spin_lock_irqsave(&transport->lock, flags);
++	transport->faulted = true;
++	spin_unlock_irqrestore(&transport->lock, flags);
++	return ret;
++}
++
++/* Owner masks/synchronizes IRQ producers BEFORE stop/destruction; stopping
++ * alone cannot extend an in-flight producer's memory lifetime. No callback-
++ * needed mutex may be held here. Drain accepted fanout BEFORE disabling work,
++ * otherwise a queued critical event could be canceled after its W1C ack.
++ */
++static inline int chtwc_thermal_transport_stop(struct chtwc_thermal_transport *transport)
++{
++	unsigned long flags;
++	int ret = 0;
++
++	mutex_lock(&transport->lifecycle);
++	if (transport->active) {
++		spin_lock_irqsave(&transport->lock, flags);
++		transport->stopping = true;
++		spin_unlock_irqrestore(&transport->lock, flags);
++		flush_work(&transport->work);
++		disable_work_sync(&transport->work);
++		spin_lock_irqsave(&transport->lock, flags);
++		if (transport->pending.recipients) {
++			transport->faulted = true;
++			ret = -EUCLEAN;
++		}
++		spin_unlock_irqrestore(&transport->lock, flags);
++		transport->active = false;
++	}
++	mutex_unlock(&transport->lifecycle);
++	return ret;
++}
++
++#endif
+diff --git a/drivers/acpi/pmic/chtwc_thermal_worker.h b/drivers/acpi/pmic/chtwc_thermal_worker.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..fb30bc6bbee9ab7870fc01cfbbfb88a92513b331
+--- /dev/null
++++ b/drivers/acpi/pmic/chtwc_thermal_worker.h
+@@ -0,0 +1,118 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Kernel workqueue adapter; no PMIC/IRQ registration or hardware enables. */
++#ifndef CHTWC_THERMAL_WORKER_H
++#define CHTWC_THERMAL_WORKER_H
++
++#include <linux/container_of.h>
++#include <linux/mutex.h>
++#include <linux/spinlock.h>
++#include <linux/workqueue.h>
++
++#include "chtwc_thermal_irq.h"
++
++struct chtwc_thermal_worker {
++	spinlock_t queue_lock;
++	struct mutex lifecycle_lock;
++	struct work_struct work;
++	struct chtwc_thermal_pending queue;
++	void *context;
++	void (*notify)(void *, const struct chtwc_thermal_event *);
++	bool active; /* lifecycle_lock only */
++};
++
++static void chtwc_thermal_worker_run(struct work_struct *work)
++{
++	struct chtwc_thermal_worker *worker =
++		container_of(work, struct chtwc_thermal_worker, work);
++	struct chtwc_thermal_event event;
++	unsigned long flags;
++	bool present;
++
++	spin_lock_irqsave(&worker->queue_lock, flags);
++	present = !worker->queue.stopping &&
++		chtwc_thermal_take(&worker->queue, &event);
++	spin_unlock_irqrestore(&worker->queue_lock, flags);
++	/* No queue/owner/lifecycle locks across external callbacks. In particular,
++	 * thermal-zone refresh may call IIO and acquire the ADC mutex itself.
++	 */
++	if (present)
++		worker->notify(worker->context, &event);
++}
++
++/* Process context, before publishing to IRQ producers. Starts disabled. */
++static inline int chtwc_thermal_worker_init(struct chtwc_thermal_worker *worker,
++		void *context, void (*notify)(void *, const struct chtwc_thermal_event *))
++{
++	if (!worker || !notify)
++		return -EINVAL;
++	spin_lock_init(&worker->queue_lock);
++	mutex_init(&worker->lifecycle_lock);
++	INIT_WORK(&worker->work, chtwc_thermal_worker_run);
++	worker->queue = (struct chtwc_thermal_pending){ .stopping = true };
++	worker->context = context;
++	worker->notify = notify;
++	worker->active = false;
++	disable_work(&worker->work);
++	return 0;
++}
++
++/* Process context. Hardware owner must refresh state before enabling IRQs. */
++static inline void chtwc_thermal_worker_start(struct chtwc_thermal_worker *worker)
++{
++	unsigned long flags;
++
++	mutex_lock(&worker->lifecycle_lock);
++	if (!worker->active) {
++		enable_work(&worker->work);
++		spin_lock_irqsave(&worker->queue_lock, flags);
++		worker->queue.stopping = false;
++		spin_unlock_irqrestore(&worker->queue_lock, flags);
++		worker->active = true;
++	}
++	mutex_unlock(&worker->lifecycle_lock);
++}
++
++/* IRQ-compatible, no waits/allocations/owner mutex. Queue and schedule together
++ * under queue_lock so stopping cannot leave an unsynchronized enqueue behind.
++ */
++static inline int chtwc_thermal_worker_record(void *context,
++		unsigned int pending, unsigned int levels)
++{
++	struct chtwc_thermal_worker *worker = context;
++	unsigned long flags;
++	int ret;
++
++	spin_lock_irqsave(&worker->queue_lock, flags);
++	ret = chtwc_thermal_record(&worker->queue, pending, levels);
++	if (!ret && pending)
++		schedule_work(&worker->work);
++	spin_unlock_irqrestore(&worker->queue_lock, flags);
++	return ret;
++}
++
++/*
++ * Process context, NEVER from notify or while holding a lock notify may need.
++ * Hardware owner must mask/synchronize IRQ producers before final destruction;
++ * stop itself rejects further records but cannot extend a producer's lifetime.
++ * No callback is running after return. Undelivered snapshots are discarded;
++ * resume must refresh current hardware state rather than replay stale events.
++ */
++static inline void chtwc_thermal_worker_stop(struct chtwc_thermal_worker *worker)
++{
++	unsigned long flags;
++
++	mutex_lock(&worker->lifecycle_lock);
++	if (worker->active) {
++		spin_lock_irqsave(&worker->queue_lock, flags);
++		worker->queue.stopping = true;
++		spin_unlock_irqrestore(&worker->queue_lock, flags);
++		disable_work_sync(&worker->work);
++		spin_lock_irqsave(&worker->queue_lock, flags);
++		worker->queue.event = (struct chtwc_thermal_event){0};
++		spin_unlock_irqrestore(&worker->queue_lock, flags);
++		worker->active = false;
++	}
++	mutex_unlock(&worker->lifecycle_lock);
++}
++
++#endif
+diff --git a/drivers/acpi/pmic/intel_pmic.c b/drivers/acpi/pmic/intel_pmic.c
+index 367adef02cd7d786c747a4539fd92913c1d61c43..4505456b97803bd08808ccd5334e9807019ab238 100644
+--- a/drivers/acpi/pmic/intel_pmic.c
++++ b/drivers/acpi/pmic/intel_pmic.c
+@@ -268,6 +268,8 @@ int intel_pmic_install_opregion_handler(struct device *dev, acpi_handle handle,
+ 
+ 	mutex_init(&opregion->lock);
+ 	opregion->regmap = regmap;
++	/* Installing a handler can synchronously run _REG and reenter it. */
++	opregion->data = d;
+ 	opregion->lpat_table = acpi_lpat_get_conversion_table(handle);
+ 
+ 	if (d->power_table_count)
+@@ -298,7 +300,6 @@ int intel_pmic_install_opregion_handler(struct device *dev, acpi_handle handle,
+ 		goto out_remove_thermal_handler;
+ 	}
+ 
+-	opregion->data = d;
+ 	intel_pmic_opregion = opregion;
+ 	return 0;
+ 
+diff --git a/drivers/acpi/pmic/intel_pmic_chtwc_thermal.c b/drivers/acpi/pmic/intel_pmic_chtwc_thermal.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..7456ebd253940527535f98f136774790e0e93acf
+--- /dev/null
++++ b/drivers/acpi/pmic/intel_pmic_chtwc_thermal.c
+@@ -0,0 +1,235 @@
++// SPDX-License-Identifier: GPL-2.0-only
++
++#include <linux/atomic.h>
++#include <linux/iio/consumer.h>
++#include <linux/interrupt.h>
++#include <linux/module.h>
++#include <linux/platform_device.h>
++#include <linux/pm.h>
++#include <linux/regmap.h>
++#include <linux/thermal.h>
++
++#include "chtwc_thermal_transport.h"
++
++struct chtwc_thermal {
++	struct device *dev;
++	struct regmap *regmap;
++	struct chtwc_thermal_transport transport;
++	atomic_t irq_enabled;
++	int irq;
++	bool faulted;
++};
++
++static int chtwc_thermal_reg_read(void *data, unsigned int reg, unsigned int *value)
++{
++	struct chtwc_thermal *thermal = data;
++
++	return regmap_read(thermal->regmap, reg, value);
++}
++
++static int chtwc_thermal_reg_write(void *data, unsigned int reg, unsigned int value)
++{
++	struct chtwc_thermal *thermal = data;
++
++	return regmap_write(thermal->regmap, reg, value);
++}
++
++static int chtwc_thermal_get_temp(struct thermal_zone_device *zone, int *temp)
++{
++	struct iio_channel *channel = thermal_zone_device_priv(zone);
++	int ret;
++
++	ret = iio_read_channel_attribute(channel, temp, NULL, IIO_CHAN_INFO_PROCESSED);
++	if (ret < 0)
++		return ret;
++
++	return ret == IIO_VAL_INT ? 0 : -EIO;
++}
++
++static const struct thermal_zone_device_ops chtwc_thermal_ops = {
++	.get_temp = chtwc_thermal_get_temp,
++};
++
++static void chtwc_thermal_unregister_zone(void *data)
++{
++	thermal_zone_device_unregister(data);
++}
++
++static void chtwc_thermal_notify(void *data, const struct chtwc_thermal_packet *packet)
++{
++	thermal_zone_device_update(data, THERMAL_EVENT_UNSPECIFIED);
++}
++
++static int chtwc_thermal_add_zones(struct chtwc_thermal *thermal)
++{
++	static const char * const channels[] = { "systemp0", "systemp1", "systemp2" };
++	static const char * const names[] = { "chtwc-sys0", "chtwc-sys1", "chtwc-sys2" };
++	struct device *dev = thermal->dev;
++	struct thermal_zone_device *zone;
++	struct iio_channel *channel;
++	unsigned int i;
++	int ret;
++
++	for (i = 0; i < ARRAY_SIZE(channels); i++) {
++		channel = devm_iio_channel_get(dev, channels[i]);
++		if (IS_ERR(channel))
++			return PTR_ERR(channel);
++		if (channel->indio_dev != dev_get_drvdata(dev->parent))
++			return -ENODEV;
++
++		zone = thermal_tripless_zone_device_register(names[i], channel,
++							    &chtwc_thermal_ops, NULL);
++		if (IS_ERR(zone))
++			return PTR_ERR(zone);
++		ret = devm_add_action_or_reset(dev, chtwc_thermal_unregister_zone, zone);
++		if (ret)
++			return ret;
++		ret = thermal_zone_device_enable(zone);
++		if (ret)
++			return ret;
++		ret = chtwc_thermal_transport_consumer(&thermal->transport,
++						      CHTWC_THERMAL_SYS0 + i, zone,
++						      chtwc_thermal_notify);
++		if (ret)
++			return ret;
++	}
++
++	return 0;
++}
++
++static irqreturn_t chtwc_thermal_irq(int irq, void *data)
++{
++	struct chtwc_thermal *thermal = data;
++	int ret;
++
++	ret = chtwc_thermal_transport_capture(&thermal->transport);
++	if (ret < 0) {
++		WRITE_ONCE(thermal->faulted, true);
++		if (atomic_xchg(&thermal->irq_enabled, 0))
++			disable_irq_nosync(irq);
++		dev_err(thermal->dev, "Thermal IRQ disabled after capture error: %d\n", ret);
++	}
++
++	return ret ? IRQ_HANDLED : IRQ_NONE;
++}
++
++static void chtwc_thermal_stop(void *data)
++{
++	struct chtwc_thermal *thermal = data;
++	int ret;
++
++	if (atomic_xchg(&thermal->irq_enabled, 0))
++		disable_irq(thermal->irq);
++	else
++		synchronize_irq(thermal->irq);
++
++	ret = chtwc_thermal_transport_stop(&thermal->transport);
++	if (ret) {
++		WRITE_ONCE(thermal->faulted, true);
++		dev_err(thermal->dev, "Could not drain accepted thermal events: %d\n", ret);
++	}
++}
++
++static void chtwc_thermal_start(struct chtwc_thermal *thermal)
++{
++	int ret;
++
++	if (READ_ONCE(thermal->faulted))
++		return;
++
++	ret = chtwc_thermal_transport_start(&thermal->transport);
++	if (ret) {
++		/* Board readings are useful even when another source lacks an owner. */
++		if (ret == -ENXIO)
++			dev_dbg(thermal->dev, "Thermal IRQ left masked: incomplete ownership\n");
++		else if (ret != -ENODATA)
++			dev_warn(thermal->dev, "Thermal IRQ preflight failed: %d\n", ret);
++		return;
++	}
++
++	atomic_set(&thermal->irq_enabled, 1);
++	enable_irq(thermal->irq);
++}
++
++static int chtwc_thermal_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct chtwc_thermal *thermal;
++	int ret;
++
++	if (!dev->parent || !dev->parent->parent)
++		return -ENODEV;
++
++	thermal = devm_kzalloc(dev, sizeof(*thermal), GFP_KERNEL);
++	if (!thermal)
++		return -ENOMEM;
++	thermal->dev = dev;
++	thermal->regmap = dev_get_regmap(dev->parent->parent, NULL);
++	if (!thermal->regmap)
++		return -ENODEV;
++
++	ret = chtwc_thermal_transport_init(&thermal->transport, thermal,
++					   chtwc_thermal_reg_read, chtwc_thermal_reg_write);
++	if (ret)
++		return ret;
++	ret = chtwc_thermal_add_zones(thermal);
++	if (ret)
++		return dev_err_probe(dev, ret, "Could not register board thermal zones\n");
++
++	thermal->irq = platform_get_irq(pdev, 0);
++	if (thermal->irq < 0)
++		return thermal->irq;
++	ret = devm_request_threaded_irq(dev, thermal->irq, NULL, chtwc_thermal_irq,
++					IRQF_NO_AUTOEN | IRQF_ONESHOT, dev_name(dev), thermal);
++	if (ret)
++		return dev_err_probe(dev, ret, "Could not claim the thermal IRQ\n");
++	ret = devm_add_action_or_reset(dev, chtwc_thermal_stop, thermal);
++	if (ret)
++		return ret;
++
++	platform_set_drvdata(pdev, thermal);
++	chtwc_thermal_start(thermal);
++
++	return 0;
++}
++
++static int chtwc_thermal_suspend(struct device *dev)
++{
++	chtwc_thermal_stop(dev_get_drvdata(dev));
++	return 0;
++}
++
++static int chtwc_thermal_resume(struct device *dev)
++{
++	chtwc_thermal_start(dev_get_drvdata(dev));
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(chtwc_thermal_pm_ops, chtwc_thermal_suspend,
++			       chtwc_thermal_resume);
++
++static void chtwc_thermal_shutdown(struct platform_device *pdev)
++{
++	chtwc_thermal_stop(platform_get_drvdata(pdev));
++}
++
++static const struct platform_device_id chtwc_thermal_ids[] = {
++	{ "cht_wcove_thermal" },
++	{ }
++};
++MODULE_DEVICE_TABLE(platform, chtwc_thermal_ids);
++
++static struct platform_driver chtwc_thermal_driver = {
++	.probe = chtwc_thermal_probe,
++	.shutdown = chtwc_thermal_shutdown,
++	.id_table = chtwc_thermal_ids,
++	.driver = {
++		.name = "cht_wcove_thermal",
++		.pm = pm_sleep_ptr(&chtwc_thermal_pm_ops),
++	},
++};
++module_platform_driver(chtwc_thermal_driver);
++
++MODULE_DESCRIPTION("Xiaomi Mi Pad 2 Cherry Trail Whiskey Cove board thermal sensors");
++MODULE_IMPORT_NS("IIO_CONSUMER");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/acpi/thermal.c b/drivers/acpi/thermal.c
+index 13e9a3a79d92a346fc55093eef1efdefc75d8759..f6f036948c41d5bc635516afd92670db5f5b8232 100644
+--- a/drivers/acpi/thermal.c
++++ b/drivers/acpi/thermal.c
+@@ -18,6 +18,7 @@
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+ #include <linux/dmi.h>
++#include <linux/iio/consumer.h>
+ #include <linux/init.h>
+ #include <linux/slab.h>
+ #include <linux/types.h>
+@@ -116,6 +117,7 @@ struct acpi_thermal {
+ 	struct acpi_thermal_trips trips;
+ 	struct thermal_zone_device *thermal_zone;
+ 	int kelvin_offset;	/* in millidegrees */
++	bool mipad2_tz00;
+ 	struct work_struct thermal_check_work;
+ 	struct mutex thermal_check_lock;
+ 	refcount_t thermal_check_count;
+@@ -147,7 +149,30 @@ static int acpi_thermal_get_temperature(struct acpi_thermal *tz)
+ 	return 0;
+ }
+ 
+-static int acpi_thermal_get_polling_frequency(struct acpi_thermal *tz)
++/* Distinguish the AML's sentinel from a genuine 0 C reading. */
++static int acpi_thermal_mipad2_aml_ready(void)
++{
++	unsigned long long gpio_ready, thermal_ready;
++
++	if (ACPI_FAILURE(acpi_evaluate_integer(NULL, "\\_SB_.PCI0.I2C7.PMI5.AVBG",
++					      NULL, &gpio_ready)) ||
++	    ACPI_FAILURE(acpi_evaluate_integer(NULL, "\\_SB_.PCI0.I2C7.PMI5.AVBD",
++					      NULL, &thermal_ready)))
++		return -ENODATA;
++
++	return gpio_ready == 1 && thermal_ready == 1;
++}
++
++/*
++ * Some Mi Pad 2 firmware provides a critical trip for TZ00 but neither
++ * a polling interval nor an AML temperature notification for the zone.
++ * Poll only that zone when it needs the SYSTEMP2 fallback, without
++ * changing the firmware's critical temperature or any PMIC threshold.
++ */
++#define MIPAD2_TZ00_POLL_DECISECONDS	20
++
++static int acpi_thermal_get_polling_frequency(struct acpi_thermal *tz,
++					      bool has_critical_trip)
+ {
+ 	acpi_status status = AE_OK;
+ 	unsigned long long tmp;
+@@ -156,7 +181,11 @@ static int acpi_thermal_get_polling_frequency(struct acpi_thermal *tz)
+ 		return -EINVAL;
+ 
+ 	status = acpi_evaluate_integer(tz->device->handle, "_TZP", NULL, &tmp);
+-	if (ACPI_FAILURE(status))
++	if (status == AE_NOT_FOUND && tz->mipad2_tz00 &&
++	    tz->temp_dk == 0x0aac && has_critical_trip &&
++	    acpi_thermal_mipad2_aml_ready() == 0)
++		tmp = MIPAD2_TZ00_POLL_DECISECONDS;
++	else if (ACPI_FAILURE(status))
+ 		return -ENODEV;
+ 
+ 	tz->polling_frequency = tmp;
+@@ -473,6 +502,64 @@ static void acpi_thermal_get_trip_points(struct acpi_thermal *tz)
+ 		tz->trips.active[i].trip.temp_dk = THERMAL_TEMP_INVALID;
+ }
+ 
++/*
++ * The Mi Pad 2 Whiskey Cove DSDT uses PMI5.TMP2 for both TZ00 and STR2.
++ * If the GPIO or DPTF OpRegion is unavailable, TZ00 returns 0x0aac
++ * (0 C) while STR2 returns zero. Use the existing calibrated STR2
++ * provider without installing a partial ACPI OpRegion.
++ */
++static bool acpi_thermal_mipad2_tz00(struct acpi_device *adev)
++{
++	unsigned long long pmid;
++	acpi_handle handle;
++
++	if (!IS_REACHABLE(CONFIG_IIO) ||
++	    !dmi_match(DMI_SYS_VENDOR, "Xiaomi Inc") ||
++	    !dmi_match(DMI_PRODUCT_NAME, "Mipad2"))
++		return false;
++
++	if (ACPI_FAILURE(acpi_get_handle(NULL, "\\_TZ_.TZ00", &handle)) ||
++	    adev->handle != handle)
++		return false;
++
++	return ACPI_SUCCESS(acpi_evaluate_integer(NULL, "\\PMID", NULL, &pmid)) &&
++	       pmid == 3;
++}
++
++static void acpi_thermal_mipad2_get_temp(struct acpi_thermal *tz, int *temp)
++{
++	struct iio_channel *chan;
++	int ret, val;
++
++	if (!IS_REACHABLE(CONFIG_IIO))
++		return;
++
++	ret = acpi_thermal_mipad2_aml_ready();
++	if (ret < 0)
++		goto invalid;
++	if (ret)
++		return;
++
++	/* Do not pin the ADC: it can bind late or be unbound. */
++	chan = iio_channel_get(NULL, "mipad2-dptf-str2");
++	if (IS_ERR(chan))
++		goto invalid;
++
++	ret = iio_read_channel_attribute(chan, &val, NULL, IIO_CHAN_INFO_PROCESSED);
++	iio_channel_release(chan);
++	if (ret != IIO_VAL_INT || val < -tz->kelvin_offset ||
++	    val > INT_MAX - tz->kelvin_offset - 50)
++		goto invalid;
++
++	tz->temp_dk = DIV_ROUND_CLOSEST(val + tz->kelvin_offset, 100);
++	*temp = val;
++	return;
++
++invalid:
++	/* No sample: do not report the firmware's synthetic 0 C as measured. */
++	*temp = THERMAL_TEMP_INVALID;
++}
++
+ /* sys I/F for generic thermal sysfs support */
+ 
+ static int thermal_get_temp(struct thermal_zone_device *thermal, int *temp)
+@@ -489,6 +576,9 @@ static int thermal_get_temp(struct thermal_zone_device *thermal, int *temp)
+ 
+ 	*temp = deci_kelvin_to_millicelsius_with_offset(tz->temp_dk,
+ 							tz->kelvin_offset);
++	if (tz->mipad2_tz00 && tz->temp_dk == 0x0aac)
++		acpi_thermal_mipad2_get_temp(tz, temp);
++
+ 	return 0;
+ }
+ 
+@@ -814,6 +904,7 @@ static int acpi_thermal_probe(struct platform_device *pdev)
+ 
+ 	tz->device = device;
+ 	strscpy(tz->name, device->pnp.bus_id);
++	tz->mipad2_tz00 = acpi_thermal_mipad2_tz00(device);
+ 
+ 	acpi_thermal_aml_dependency_fix(tz);
+ 
+@@ -838,7 +929,8 @@ static int acpi_thermal_probe(struct platform_device *pdev)
+ 	if (tzp)
+ 		tz->polling_frequency = tzp;
+ 	else
+-		acpi_thermal_get_polling_frequency(tz);
++		acpi_thermal_get_polling_frequency(tz,
++						   crit_temp != THERMAL_TEMP_INVALID);
+ 
+ 	acpi_thermal_guess_offset(tz, crit_temp);
+ 
+diff --git a/drivers/i2c/busses/i2c-cht-wc.c b/drivers/i2c/busses/i2c-cht-wc.c
+index 0f1701b61efa6d3c8c56723a609abe0ba22d0e01..fd9d02dc979ab67de8463f5fd1d41b96d997e88a 100644
+--- a/drivers/i2c/busses/i2c-cht-wc.c
++++ b/drivers/i2c/busses/i2c-cht-wc.c
+@@ -328,6 +328,14 @@ static struct bq25890_platform_data bq2589x_pdata = {
+ static const struct property_entry xiaomi_mipad2_props[] = {
+ 	PROPERTY_ENTRY_BOOL("linux,skip-reset"),
+ 	PROPERTY_ENTRY_BOOL("linux,read-back-settings"),
++	/*
++	 * The original Xiaomi battery profile is a 6190 mAh high-voltage pack
++	 * with a 4.400 V fast/maintenance charge voltage and 256 mA
++	 * termination current.  Firmware leaves VREG at only 4.208 V, which
++	 * can terminate charging well before the BQ27520 gauge reaches full.
++	 * Keep every other firmware charger setting, overriding only VREG.
++	 */
++	PROPERTY_ENTRY_U32("ti,battery-regulation-voltage", 4400000),
+ 	{ }
+ };
+ 
+diff --git a/drivers/iio/adc/Kconfig b/drivers/iio/adc/Kconfig
+index a802d8ee4dd9cd7ddeea0d109b21a4bdd6435464..b68b6beb60140cfc797fbd6dea514961d36d3886 100644
+--- a/drivers/iio/adc/Kconfig
++++ b/drivers/iio/adc/Kconfig
+@@ -881,6 +881,19 @@ config INGENIC_ADC
+ 	  This driver can also be built as a module. If so, the module will be
+ 	  called ingenic_adc.
+ 
++config IIO_CHT_WC_ADC
++	tristate "Intel Cherry Trail Whiskey Cove ADC"
++	depends on INTEL_SOC_PMIC_CHTWC
++	help
++	  On-demand ADC acquisition for the Cherry Trail Whiskey Cove PMIC
++	  on Xiaomi Mi Pad2. Optional factory LPAT converts the three board
++	  thermistors to milli-Celsius. Other raw/nominal-ohm paths are retained;
++	  PMIC die calibration and autonomous-monitor policy are not implemented.
++
++	  The completion IRQ is obtained from the parent MFD IRQ domain.
++	  This driver does not register thermal zones or change charger/BCU policy.
++	  If built as a module, the module is called intel-chtwc-adc.
++
+ config INTEL_DC_TI_ADC
+ 	tristate "Intel Bay Trail / Cherry Trail Dollar Cove TI ADC driver"
+ 	depends on INTEL_SOC_PMIC_CHTDC_TI
+diff --git a/drivers/iio/adc/Makefile b/drivers/iio/adc/Makefile
+index 9e82c21dbd3740743fca99a590ae9d47c14b8a85..4f189d332c7817f3807a9a16be2eff353b9bf9c9 100644
+--- a/drivers/iio/adc/Makefile
++++ b/drivers/iio/adc/Makefile
+@@ -77,6 +77,7 @@ obj-$(CONFIG_IMX8QXP_ADC) += imx8qxp-adc.o
+ obj-$(CONFIG_IMX93_ADC) += imx93_adc.o
+ obj-$(CONFIG_INA2XX_ADC) += ina2xx-adc.o
+ obj-$(CONFIG_INGENIC_ADC) += ingenic-adc.o
++obj-$(CONFIG_IIO_CHT_WC_ADC) += intel-chtwc-adc.o
+ obj-$(CONFIG_INTEL_DC_TI_ADC) += intel_dc_ti_adc.o
+ obj-$(CONFIG_INTEL_MRFLD_ADC) += intel_mrfld_adc.o
+ obj-$(CONFIG_LP8788_ADC) += lp8788_adc.o
+diff --git a/drivers/iio/adc/intel-chtwc-adc-core.h b/drivers/iio/adc/intel-chtwc-adc-core.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..72e940e28012feb9c8353f368809b1ddf7540bd2
+--- /dev/null
++++ b/drivers/iio/adc/intel-chtwc-adc-core.h
+@@ -0,0 +1,213 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * CHT Whiskey Cove acquisition protocol, derived from Intel's GPLv2 Android
++ * definitions: latte-dev/android_kernel_xiaomi_latte d2afb1de9a76.
++ * No thermistor/die calibration or autonomous-monitor policy is implied.
++ */
++#ifndef INTEL_CHTWC_ADC_CORE_H
++#define INTEL_CHTWC_ADC_CORE_H
++
++#include <linux/errno.h>
++#include <linux/kernel.h>
++#include <linux/types.h>
++
++#define CHTWC_ADC_REQUEST		0x4f02
++#define CHTWC_ADC_BUSY		BIT(0)
++#define CHTWC_ADC_IRQ_STATUS	0x6e08
++#define CHTWC_ADC_IRQ_MASK	0x6e15
++#define CHTWC_ADC_OWNED_IRQS	0x7f
++#define CHTWC_ADC_TICK_IRQ	BIT(7)
++
++struct chtwc_adc_channel {
++	u16 high_reg;
++	u8 request_bit;
++	u8 irq_bit;
++	bool thermistor;
++};
++
++/* Channel11 (VREF) aliases AGND in the vendor table without a proven mux. */
++static const struct chtwc_adc_channel chtwc_adc_channels[] = {
++	{ 0x4f03, 5, 0, false }, /* VBAT (VBUS in vendor channel enum) */
++	{ 0x4f06, 4, 1, true  }, /* BATID */
++	{ 0x4f42, 3, 2, false }, /* PMIC die: not an NTC */
++	{ 0x4f15, 2, 3, true  }, /* BATTEMP0 */
++	{ 0x4f17, 2, 3, true  }, /* BATTEMP1 */
++	{ 0x4f38, 3, 2, true  }, /* SYSTEMP0 */
++	{ 0x4f3a, 3, 2, true  }, /* SYSTEMP1 */
++	{ 0x4f3c, 3, 2, true  }, /* SYSTEMP2 */
++	{ 0x4f08, 1, 5, true  }, /* USBID */
++	{ 0x4f13, 7, 6, false }, /* PEAK */
++	{ 0x4f0a, 6, 4, false }, /* AGND */
++};
++
++struct chtwc_adc_sample {
++	u16 count;
++	u8 selector;
++};
++
++/*
++ * Nominal resistance in ohms, matching the vendor OpRegion/ALERT ABI.
++ * The legacy IIO path divides this by ten; do not copy that ten-ohm-unit ABI.
++ * Count and current selector MUST come from the same completed acquisition.
++ * This is not a calibrated temperature or the PMIC die transfer function.
++ */
++static inline int chtwc_adc_resistance(unsigned int index,
++				       const struct chtwc_adc_sample *sample,
++				       int *ohms)
++{
++	static const u32 factor[] = {
++		0, 260420, 130210, 65100, 32550, 16280,
++		8140, 4070, 2030, 0, 260420, 130210,
++	};
++	unsigned int selector;
++
++	if (index >= ARRAY_SIZE(chtwc_adc_channels) || !sample || !ohms)
++		return -EINVAL;
++	if (!chtwc_adc_channels[index].thermistor)
++		return -EOPNOTSUPP;
++	if (sample->count > 0xfff)
++		return -ERANGE;
++	selector = sample->selector;
++	if (selector >= ARRAY_SIZE(factor) || !factor[selector])
++		return -ENODATA;
++	/* Maximum intermediate4095*260420 fits u32; publish only on success. */
++	*ohms = sample->count * factor[selector] / 1000;
++	return 0;
++}
++
++/*
++ * Caller serializes acquisition and PM/removal. arm/disarm own only the ADC
++ * level1 virtual IRQ and selected level2 mask, never the physical parent IRQ.
++ * disarm must synchronize the handler even if arm partially failed.
++ */
++struct chtwc_adc_io {
++	void *context;
++	int (*read)(void *context, unsigned int reg, unsigned int *value);
++	int (*write)(void *context, unsigned int reg, unsigned int value);
++	int (*wait_idle)(void *context);
++	int (*arm)(void *context, unsigned int mask);
++	int (*wait_done)(void *context);
++	int (*disarm)(void *context, unsigned int mask);
++	void (*fault)(void *context);
++};
++
++/* W1C: acknowledge only this transaction, never read/modify/write status. */
++static inline int chtwc_adc_capture_irq(const struct chtwc_adc_io *io,
++				       unsigned int expected)
++{
++	unsigned int status, pending;
++	int ret;
++
++	ret = io->read(io->context, CHTWC_ADC_IRQ_STATUS, &status);
++	if (ret)
++		return ret;
++	pending = status & expected & CHTWC_ADC_OWNED_IRQS;
++	if (!pending)
++		return 0;
++	ret = io->write(io->context, CHTWC_ADC_IRQ_STATUS, pending);
++	return ret ? ret : 1;
++}
++
++/*
++ * Two equal high/low/high observations, bounded retries. Stability check only:
++ * NOT a documented hardware latch, freshness guarantee or proof against ABA.
++ */
++static inline int chtwc_adc_read_sample(const struct chtwc_adc_io *io,
++				       const struct chtwc_adc_channel *channel,
++				       struct chtwc_adc_sample *sample)
++{
++	unsigned int first, low, last, previous = 0;
++	bool have_previous = false;
++	int attempt, ret;
++
++	for (attempt = 0; attempt < 6; attempt++) {
++		ret = io->read(io->context, channel->high_reg, &first);
++		if (ret)
++			return ret;
++		ret = io->read(io->context, channel->high_reg + 1, &low);
++		if (ret)
++			return ret;
++		ret = io->read(io->context, channel->high_reg, &last);
++		if (ret)
++			return ret;
++		if (first != last) {
++			have_previous = false;
++			continue;
++		}
++		first = (last << 8) | low;
++		if (have_previous && first == previous) {
++			u8 selector = last >> 4;
++
++			if (channel->thermistor &&
++			    (!selector || selector == 9 || selector >= 12))
++				return -ENODATA;
++			sample->count = first & 0xfff;
++			sample->selector = selector;
++			return 0;
++		}
++		previous = first;
++		have_previous = true;
++	}
++	return -EAGAIN;
++}
++
++/* Publish a sample only after completion, hardware idle and IRQ cleanup. */
++static inline int chtwc_adc_acquire(const struct chtwc_adc_io *io,
++				   unsigned int index,
++				   struct chtwc_adc_sample *sample)
++{
++	const struct chtwc_adc_channel *channel;
++	struct chtwc_adc_sample result;
++	bool uncertain = false;
++	unsigned int mask;
++	int ret, cleanup;
++
++	if (index >= ARRAY_SIZE(chtwc_adc_channels) || !sample)
++		return -EINVAL;
++	channel = &chtwc_adc_channels[index];
++	mask = BIT(channel->irq_bit);
++	ret = io->wait_idle(io->context);
++	if (ret)
++		goto fault;
++	ret = io->write(io->context, CHTWC_ADC_IRQ_STATUS, mask);
++	if (ret)
++		goto fault;
++	ret = io->arm(io->context, mask);
++	if (ret) {
++		uncertain = true;
++		goto disarm;
++	}
++	ret = io->write(io->context, CHTWC_ADC_REQUEST,
++			BIT(channel->request_bit));
++	if (ret) {
++		uncertain = true; /* A failed write may have reached hardware. */
++		goto disarm;
++	}
++	ret = io->wait_done(io->context);
++	if (ret) {
++		uncertain = true;
++		goto disarm;
++	}
++	ret = io->wait_idle(io->context);
++	if (ret) {
++		uncertain = true;
++		goto disarm;
++	}
++	ret = chtwc_adc_read_sample(io, channel, &result);
++disarm:
++	cleanup = io->disarm(io->context, mask);
++	if (cleanup) {
++		ret = -EUCLEAN;
++		uncertain = true;
++	}
++	if (uncertain)
++		goto fault;
++	if (!ret)
++		*sample = result;
++	return ret;
++fault:
++	io->fault(io->context);
++	return ret;
++}
++
++#endif
+diff --git a/drivers/iio/adc/intel-chtwc-adc-lpat.h b/drivers/iio/adc/intel-chtwc-adc-lpat.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..cae627c9297b5ae43dc5763b26dafe62f59db574
+--- /dev/null
++++ b/drivers/iio/adc/intel-chtwc-adc-lpat.h
+@@ -0,0 +1,79 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Mi Pad2 PMIC LPAT: decikelvin and nominal ohms, not INT340x LPAT units. */
++#ifndef INTEL_CHTWC_ADC_LPAT_H
++#define INTEL_CHTWC_ADC_LPAT_H
++
++#include <linux/limits.h>
++#include <linux/math64.h>
++#include <linux/units.h>
++
++#include "intel-chtwc-adc-core.h"
++
++#define CHTWC_LPAT_MAX_POINTS 256
++
++struct chtwc_adc_lpat_point {
++	int decikelvin;
++	int ohms;
++};
++
++/* Validate once before exposing processed channels; never extrapolate. */
++static inline bool chtwc_adc_lpat_valid(const struct chtwc_adc_lpat_point *p,
++					unsigned int count)
++{
++	unsigned int i;
++
++	if (!p || count < 2 || count > CHTWC_LPAT_MAX_POINTS)
++		return false;
++	for (i = 0; i < count; i++) {
++		if (p[i].decikelvin < 0 || p[i].decikelvin > INT_MAX / 100 ||
++		    p[i].ohms <= 0)
++			return false;
++		if (i && (p[i].decikelvin <= p[i - 1].decikelvin ||
++			  p[i].ohms >= p[i - 1].ohms))
++			return false;
++	}
++	return true;
++}
++
++/*
++ * Only the three board NTCs share the factory PMIC table. Battery, ID and
++ * especially the non-NTC PMIC die must not acquire a fictitious temperature.
++ * The caller supplies the count and selector from ONE completed acquisition.
++ * Return status separately: negative Celsius is a valid successful result.
++ */
++static inline int chtwc_adc_temperature(unsigned int index,
++				       const struct chtwc_adc_sample *sample,
++				       const struct chtwc_adc_lpat_point *p,
++				       unsigned int count, int *millicelsius)
++{
++	s64 value, rise;
++	unsigned int i;
++	int ohms, ret;
++
++	if (!sample || !millicelsius || !chtwc_adc_lpat_valid(p, count))
++		return -EINVAL;
++	if (index < 5 || index > 7)
++		return -EOPNOTSUPP;
++	/* Rail codes cannot establish a finite, in-range physical temperature. */
++	if (!sample->count || sample->count == 0xfff)
++		return -ENODATA;
++	ret = chtwc_adc_resistance(index, sample, &ohms);
++	if (ret)
++		return ret;
++	if (ohms > p[0].ohms || ohms < p[count - 1].ohms)
++		return -ERANGE;
++	for (i = 1; i < count; i++) {
++		if (ohms < p[i].ohms)
++			continue;
++		/* Bound by validation: both products fit signed 64-bit. */
++		rise = (s64)(p[i - 1].ohms - ohms) *
++			(p[i].decikelvin - p[i - 1].decikelvin) * 100;
++		value = (s64)p[i - 1].decikelvin * 100 +
++			div_s64(rise, p[i - 1].ohms - p[i].ohms);
++		*millicelsius = value + ABSOLUTE_ZERO_MILLICELSIUS;
++		return 0;
++	}
++	return -ERANGE;
++}
++
++#endif /* INTEL_CHTWC_ADC_LPAT_H */
+diff --git a/drivers/iio/adc/intel-chtwc-adc.c b/drivers/iio/adc/intel-chtwc-adc.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..7bddeb9b3764a4526e8f424ba7e93184b9dcb9b9
+--- /dev/null
++++ b/drivers/iio/adc/intel-chtwc-adc.c
+@@ -0,0 +1,506 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Intel Cherry Trail Whiskey Cove GPADC.
++ * Register/channel definitions based on Intel's GPLv2 Android driver,
++ * copyright (C) 2013-2015 Intel Corporation, in Xiaomi's Mi Pad2 tree.
++ *
++ * On-demand acquisition and optional factory LPAT board-NTC conversion. Does
++ * not enable a thermal OpRegion, rewrite monitors or replace charger/BCU policy.
++ */
++#include <linux/acpi.h>
++#include <linux/atomic.h>
++#include <linux/completion.h>
++#include <linux/iio/driver.h>
++#include <linux/iio/iio.h>
++#include <linux/iio/machine.h>
++#include <linux/interrupt.h>
++#include <linux/mfd/intel_soc_pmic.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/platform_device.h>
++#include <linux/pm.h>
++#include <linux/regmap.h>
++#include <linux/slab.h>
++#include <linux/string.h>
++#include <linux/sysfs.h>
++
++#include "intel-chtwc-adc-core.h"
++#include "intel-chtwc-adc-lpat.h"
++
++struct chtwc_adc {
++	struct device *dev;
++	struct regmap *regmap;
++	struct mutex lock;
++	struct completion completion;
++	struct chtwc_adc_io io;
++	struct chtwc_adc_lpat_point *lpat;
++	unsigned int lpat_count;
++	atomic_t irq_enabled;
++	int irq;
++	int irq_error;
++	unsigned int expected;
++	unsigned int saved_mask;
++	bool mask_owned;
++	bool suspended;
++	bool removing;
++	bool faulted;
++	struct iio_chan_spec channels[];
++};
++
++static int chtwc_adc_read(void *context, unsigned int reg, unsigned int *value)
++{
++	struct chtwc_adc *adc = context;
++
++	return regmap_read(adc->regmap, reg, value);
++}
++
++static int chtwc_adc_write(void *context, unsigned int reg, unsigned int value)
++{
++	struct chtwc_adc *adc = context;
++
++	return regmap_write(adc->regmap, reg, value);
++}
++
++static int chtwc_adc_wait_idle(void *context)
++{
++	struct chtwc_adc *adc = context;
++	unsigned int value;
++
++	return regmap_read_poll_timeout(adc->regmap, CHTWC_ADC_REQUEST, value,
++				       !(value & CHTWC_ADC_BUSY), 2000, 1000000);
++}
++
++/*
++ * NO_AUTOEN retains one disabled-depth reference while idle. The handler may
++ * claim it without waiting on itself. Process context synchronizes the handler
++ * before changing expected/reinitializing the completion.
++ */
++static void chtwc_adc_stop_irq(struct chtwc_adc *adc)
++{
++	if (atomic_cmpxchg(&adc->irq_enabled, 1, 0) == 1)
++		disable_irq(adc->irq);
++	else
++		synchronize_irq(adc->irq);
++}
++
++static irqreturn_t chtwc_adc_irq(int irq, void *data)
++{
++	struct chtwc_adc *adc = data;
++	int ret;
++
++	ret = chtwc_adc_capture_irq(&adc->io, READ_ONCE(adc->expected));
++	if (!ret)
++		return IRQ_NONE;
++	WRITE_ONCE(adc->irq_error, ret < 0 ? ret : 0);
++	if (atomic_cmpxchg(&adc->irq_enabled, 1, 0) == 1)
++		disable_irq_nosync(irq);
++	complete(&adc->completion);
++	return IRQ_HANDLED;
++}
++
++static int chtwc_adc_arm(void *context, unsigned int mask)
++{
++	struct chtwc_adc *adc = context;
++	int ret;
++
++	reinit_completion(&adc->completion);
++	WRITE_ONCE(adc->irq_error, 0);
++	WRITE_ONCE(adc->expected, mask);
++	ret = regmap_update_bits(adc->regmap, CHTWC_ADC_IRQ_MASK, mask, 0);
++	if (ret)
++		return ret;
++	atomic_set(&adc->irq_enabled, 1);
++	/* Only ADC's virtual IRQ; the parent regmap-IRQ chip owns MIRQLVL1. */
++	enable_irq(adc->irq);
++	return 0;
++}
++
++static int chtwc_adc_wait_done(void *context)
++{
++	struct chtwc_adc *adc = context;
++
++	if (!wait_for_completion_timeout(&adc->completion, msecs_to_jiffies(1000)))
++		return -ETIMEDOUT;
++	chtwc_adc_stop_irq(adc);
++	return READ_ONCE(adc->irq_error);
++}
++
++static int chtwc_adc_disarm(void *context, unsigned int mask)
++{
++	struct chtwc_adc *adc = context;
++	unsigned int actual;
++	int ret;
++
++	chtwc_adc_stop_irq(adc);
++	WRITE_ONCE(adc->expected, 0);
++	ret = regmap_update_bits(adc->regmap, CHTWC_ADC_IRQ_MASK, mask, mask);
++	if (ret)
++		return ret;
++	ret = regmap_read(adc->regmap, CHTWC_ADC_IRQ_MASK, &actual);
++	if (ret)
++		return ret;
++	return (actual & mask) == mask ? 0 : -EIO;
++}
++
++static void chtwc_adc_fault(void *context)
++{
++	struct chtwc_adc *adc = context;
++
++	adc->faulted = true;
++	chtwc_adc_stop_irq(adc);
++	/* A timeout/uncertain write must not complete a later transaction. */
++	if (regmap_update_bits(adc->regmap, CHTWC_ADC_IRQ_MASK,
++			       CHTWC_ADC_OWNED_IRQS, CHTWC_ADC_OWNED_IRQS))
++		dev_warn_ratelimited(adc->dev, "Could not mask ADC completion sources\n");
++	dev_warn_ratelimited(adc->dev, "ADC quarantined after acquisition failure\n");
++}
++
++static int chtwc_adc_read_raw(struct iio_dev *indio_dev,
++			      const struct iio_chan_spec *channel,
++			      int *val, int *val2, long mask)
++{
++	struct chtwc_adc *adc = iio_priv(indio_dev);
++	struct chtwc_adc_sample sample;
++	int ret;
++
++	if (mask != IIO_CHAN_INFO_RAW && mask != IIO_CHAN_INFO_PROCESSED)
++		return -EINVAL;
++	if (mask == IIO_CHAN_INFO_PROCESSED && channel->type != IIO_RESISTANCE &&
++	    (channel->type != IIO_TEMP || !adc->lpat ||
++	     channel->channel < 5 || channel->channel > 7))
++		return -EINVAL;
++	mutex_lock(&adc->lock);
++	if (adc->removing)
++		ret = -ENODEV;
++	else if (adc->suspended)
++		ret = -EBUSY;
++	else if (adc->faulted)
++		ret = -EIO;
++	else {
++		ret = chtwc_adc_acquire(&adc->io, channel->channel, &sample);
++		if (!ret) {
++			if (mask == IIO_CHAN_INFO_PROCESSED && channel->type == IIO_TEMP)
++				ret = chtwc_adc_temperature(channel->channel, &sample,
++							    adc->lpat, adc->lpat_count, val);
++			else if (mask == IIO_CHAN_INFO_PROCESSED)
++				ret = chtwc_adc_resistance(channel->channel, &sample, val);
++			else
++				*val = sample.count;
++			if (!ret)
++				ret = IIO_VAL_INT;
++		}
++	}
++	mutex_unlock(&adc->lock);
++	return ret;
++}
++
++static int chtwc_adc_read_label(struct iio_dev *indio_dev,
++				const struct iio_chan_spec *channel, char *label)
++{
++	return sysfs_emit(label, "%s\n", channel->datasheet_name);
++}
++
++static const struct iio_info chtwc_adc_info = {
++	.read_raw = chtwc_adc_read_raw,
++	.read_label = chtwc_adc_read_label,
++};
++
++#define CHTWC_CHANNEL(_type, _index, _label) { \
++	.type = (_type), .indexed = 1, .channel = (_index), \
++	.datasheet_name = (_label), .info_mask_separate = BIT(IIO_CHAN_INFO_RAW), \
++}
++
++/* Separate resistance aliases retain existing in_tempN_raw paths unchanged. */
++#define CHTWC_RESISTANCE(_index, _label) { \
++	.type = IIO_RESISTANCE, .indexed = 1, .channel = (_index), \
++	.datasheet_name = (_label), \
++	.info_mask_separate = BIT(IIO_CHAN_INFO_RAW) | BIT(IIO_CHAN_INFO_PROCESSED), \
++}
++
++static const struct iio_chan_spec chtwc_iio_channels[] = {
++	CHTWC_CHANNEL(IIO_VOLTAGE, 0, "VBAT"),
++	CHTWC_RESISTANCE(1, "BATID"),
++	CHTWC_CHANNEL(IIO_TEMP, 2, "PMICTEMP"),
++	CHTWC_CHANNEL(IIO_TEMP, 3, "BATTEMP0"),
++	CHTWC_CHANNEL(IIO_TEMP, 4, "BATTEMP1"),
++	CHTWC_CHANNEL(IIO_TEMP, 5, "SYSTEMP0"),
++	CHTWC_CHANNEL(IIO_TEMP, 6, "SYSTEMP1"),
++	CHTWC_CHANNEL(IIO_TEMP, 7, "SYSTEMP2"),
++	CHTWC_RESISTANCE(8, "USBID"),
++	CHTWC_CHANNEL(IIO_VOLTAGE, 9, "PEAK"),
++	CHTWC_CHANNEL(IIO_VOLTAGE, 10, "AGND"),
++	CHTWC_RESISTANCE(3, "BATTEMP0"),
++	CHTWC_RESISTANCE(4, "BATTEMP1"),
++	CHTWC_RESISTANCE(5, "SYSTEMP0"),
++	CHTWC_RESISTANCE(6, "SYSTEMP1"),
++	CHTWC_RESISTANCE(7, "SYSTEMP2"),
++};
++static_assert(ARRAY_SIZE(chtwc_iio_channels) == ARRAY_SIZE(chtwc_adc_channels) + 5);
++
++/*
++ * The Mi Pad2 PMIC's constant LPAT maps ohms to decikelvin returned directly
++ * through the firmware _TMP path. This is NOT the centi-Celsius LPAT used by
++ * INT340x. Do not execute a method, force AML availability gates or copy the
++ * generic LPAT parser's unchecked u64-to-int truncation here.
++ * An unavailable/malformed table leaves all existing raw/ohms paths intact.
++ */
++static int chtwc_adc_load_lpat(struct chtwc_adc *adc)
++{
++	struct acpi_buffer buffer = { ACPI_ALLOCATE_BUFFER, NULL };
++	struct chtwc_adc_lpat_point *points;
++	union acpi_object *object, *elements;
++	acpi_handle parent = ACPI_HANDLE(adc->dev->parent), handle;
++	unsigned int count, i;
++	acpi_object_type type;
++	acpi_status status;
++	int ret = 0;
++
++	if (!parent || ACPI_FAILURE(acpi_get_handle(parent, "LPAT", &handle)))
++		return 0;
++	status = acpi_get_type(handle, &type);
++	if (ACPI_FAILURE(status) || type != ACPI_TYPE_PACKAGE)
++		return 0;
++	status = acpi_evaluate_object(handle, NULL, NULL, &buffer);
++	if (ACPI_FAILURE(status))
++		goto out;
++	object = buffer.pointer;
++	if (!object || object->type != ACPI_TYPE_PACKAGE ||
++	    object->package.count < 4 || object->package.count % 2 ||
++	    object->package.count > 2 * CHTWC_LPAT_MAX_POINTS)
++		goto out;
++	count = object->package.count / 2;
++	elements = object->package.elements;
++	if (!elements)
++		goto out;
++	for (i = 0; i < count; i++) {
++		if (elements[2 * i].type != ACPI_TYPE_INTEGER ||
++		    elements[2 * i + 1].type != ACPI_TYPE_INTEGER ||
++		    elements[2 * i].integer.value > INT_MAX / 100 ||
++		    elements[2 * i + 1].integer.value > INT_MAX)
++			goto out;
++	}
++	points = devm_kcalloc(adc->dev, count, sizeof(*points), GFP_KERNEL);
++	if (!points) {
++		ret = -ENOMEM;
++		goto out;
++	}
++	for (i = 0; i < count; i++) {
++		points[i].decikelvin = elements[2 * i].integer.value;
++		points[i].ohms = elements[2 * i + 1].integer.value;
++	}
++	if (!chtwc_adc_lpat_valid(points, count)) {
++		devm_kfree(adc->dev, points);
++		goto out;
++	}
++	adc->lpat = points;
++	adc->lpat_count = count;
++out:
++	ACPI_FREE(buffer.pointer);
++	return ret;
++}
++
++static void chtwc_adc_restore_mask(void *data)
++{
++	struct chtwc_adc *adc = data;
++	int ret;
++
++	if (!adc->mask_owned)
++		return;
++	/* Released after free_irq: the IRQ core has disabled the level1 ADC. */
++	ret = regmap_update_bits(adc->regmap, CHTWC_ADC_IRQ_MASK,
++				 CHTWC_ADC_OWNED_IRQS, adc->saved_mask);
++	if (ret)
++		dev_warn(adc->dev, "Could not restore ADC mask: %d\n", ret);
++}
++
++static void chtwc_adc_quiesce(void *data)
++{
++	struct chtwc_adc *adc = data;
++
++	mutex_lock(&adc->lock);
++	adc->removing = true;
++	chtwc_adc_stop_irq(adc);
++	if (adc->mask_owned &&
++	    regmap_update_bits(adc->regmap, CHTWC_ADC_IRQ_MASK,
++			       CHTWC_ADC_OWNED_IRQS, CHTWC_ADC_OWNED_IRQS))
++		dev_warn(adc->dev, "Could not quiesce ADC completion sources\n");
++	mutex_unlock(&adc->lock);
++}
++
++static const struct iio_map chtwc_adc_thermal_maps[] = {
++	IIO_MAP("SYSTEMP0", "cht_wcove_thermal", "systemp0"),
++	IIO_MAP("SYSTEMP1", "cht_wcove_thermal", "systemp1"),
++	IIO_MAP("SYSTEMP2", "cht_wcove_thermal", "systemp2"),
++	/* Use ACPI zone identities rather than instance numbers from enumeration. */
++	IIO_MAP("SYSTEMP0", "mipad2-dptf", "mipad2-dptf-str0"),
++	IIO_MAP("SYSTEMP1", "mipad2-dptf", "mipad2-dptf-str1"),
++	IIO_MAP("SYSTEMP2", "mipad2-dptf", "mipad2-dptf-str2"),
++	{ }
++};
++
++static void chtwc_adc_remove_thermal(void *data)
++{
++	platform_device_unregister(data);
++}
++
++static int chtwc_adc_add_thermal(struct platform_device *pdev,
++				struct iio_dev *indio_dev)
++{
++	struct device *dev = &pdev->dev;
++	struct platform_device *child;
++	struct resource resource;
++	int irq, ret;
++
++	if (!IS_ENABLED(CONFIG_INTEL_CHTWC_THERMAL) &&
++	    !IS_ENABLED(CONFIG_INT340X_THERMAL))
++		return 0;
++
++	ret = devm_iio_map_array_register(dev, indio_dev, chtwc_adc_thermal_maps);
++	if (ret || !IS_ENABLED(CONFIG_INTEL_CHTWC_THERMAL))
++		return ret;
++
++	irq = platform_get_irq_byname(pdev, "thermal");
++	if (irq < 0)
++		return irq;
++
++	/* A child unbinds and suspends before its ADC provider. */
++	resource = (struct resource)DEFINE_RES_IRQ(irq);
++	child = platform_device_register_resndata(dev, "cht_wcove_thermal",
++						 PLATFORM_DEVID_NONE, &resource,
++						 1, NULL, 0);
++	if (IS_ERR(child))
++		return PTR_ERR(child);
++
++	return devm_add_action_or_reset(dev, chtwc_adc_remove_thermal, child);
++}
++
++static int chtwc_adc_probe(struct platform_device *pdev)
++{
++	struct intel_soc_pmic *pmic = dev_get_drvdata(pdev->dev.parent);
++	struct device *dev = &pdev->dev;
++	struct iio_dev *indio_dev;
++	struct chtwc_adc *adc;
++	int ret, i;
++
++	if (pmic->cht_wc_model != INTEL_CHT_WC_XIAOMI_MIPAD2)
++		return -ENODEV;
++	/* Channel handles can retain the IIO device after driver detach. */
++	indio_dev = devm_iio_device_alloc(dev, struct_size(adc, channels,
++							 ARRAY_SIZE(chtwc_iio_channels)));
++	if (!indio_dev)
++		return -ENOMEM;
++	adc = iio_priv(indio_dev);
++	adc->dev = dev;
++	adc->regmap = pmic->regmap;
++	ret = chtwc_adc_load_lpat(adc);
++	if (ret)
++		return ret;
++	memcpy(adc->channels, chtwc_iio_channels, sizeof(chtwc_iio_channels));
++	if (adc->lpat) {
++		for (i = 5; i <= 7; i++)
++			adc->channels[i].info_mask_separate |= BIT(IIO_CHAN_INFO_PROCESSED);
++	}
++	adc->irq = platform_get_irq(pdev, 0);
++	if (adc->irq < 0)
++		return adc->irq;
++	mutex_init(&adc->lock);
++	init_completion(&adc->completion);
++	atomic_set(&adc->irq_enabled, 0);
++	adc->io = (struct chtwc_adc_io) {
++		.context = adc, .read = chtwc_adc_read, .write = chtwc_adc_write,
++		.wait_idle = chtwc_adc_wait_idle, .arm = chtwc_adc_arm,
++		.wait_done = chtwc_adc_wait_done, .disarm = chtwc_adc_disarm,
++		.fault = chtwc_adc_fault,
++	};
++	ret = regmap_read(adc->regmap, CHTWC_ADC_IRQ_MASK, &adc->saved_mask);
++	if (ret)
++		return ret;
++	/* MCCTICK is not owned here; do not consume/disable another owner. */
++	if (!(adc->saved_mask & CHTWC_ADC_TICK_IRQ))
++		return dev_err_probe(dev, -EBUSY, "ADC monitor tick has another owner\n");
++	ret = devm_add_action_or_reset(dev, chtwc_adc_restore_mask, adc);
++	if (ret)
++		return ret;
++	ret = devm_request_threaded_irq(dev, adc->irq, NULL, chtwc_adc_irq,
++				       IRQF_ONESHOT | IRQF_NO_AUTOEN,
++				       dev_name(dev), adc);
++	if (ret)
++		return dev_err_probe(dev, ret, "Could not request ADC virtual IRQ\n");
++	ret = devm_add_action_or_reset(dev, chtwc_adc_quiesce, adc);
++	if (ret)
++		return ret;
++	/*
++	 * Claim the exclusive virq before touching masks. On request failure an
++	 * existing owner must not see even a temporary mask/preimage restoration.
++	 */
++	adc->mask_owned = true;
++	ret = regmap_update_bits(adc->regmap, CHTWC_ADC_IRQ_MASK,
++				 CHTWC_ADC_OWNED_IRQS, CHTWC_ADC_OWNED_IRQS);
++	if (ret)
++		return ret;
++	platform_set_drvdata(pdev, indio_dev);
++	indio_dev->name = "cht-whiskey-cove-adc";
++	indio_dev->info = &chtwc_adc_info;
++	indio_dev->modes = INDIO_DIRECT_MODE;
++	indio_dev->channels = adc->channels;
++	indio_dev->num_channels = ARRAY_SIZE(chtwc_iio_channels);
++	ret = devm_iio_device_register(dev, indio_dev);
++	if (ret)
++		return ret;
++	if (adc->lpat)
++		return chtwc_adc_add_thermal(pdev, indio_dev);
++
++	return 0;
++}
++
++static int chtwc_adc_suspend(struct device *dev)
++{
++	struct chtwc_adc *adc = iio_priv(dev_get_drvdata(dev));
++	int ret;
++
++	mutex_lock(&adc->lock);
++	ret = chtwc_adc_wait_idle(adc);
++	if (!ret) {
++		chtwc_adc_stop_irq(adc);
++		adc->suspended = true;
++	}
++	mutex_unlock(&adc->lock);
++	return ret;
++}
++
++static int chtwc_adc_resume(struct device *dev)
++{
++	struct chtwc_adc *adc = iio_priv(dev_get_drvdata(dev));
++
++	mutex_lock(&adc->lock);
++	adc->suspended = false;
++	/* Quarantine survives resume; no silent reissue of an uncertain request. */
++	mutex_unlock(&adc->lock);
++	return 0;
++}
++static DEFINE_SIMPLE_DEV_PM_OPS(chtwc_adc_pm_ops, chtwc_adc_suspend, chtwc_adc_resume);
++
++static void chtwc_adc_shutdown(struct platform_device *pdev)
++{
++	chtwc_adc_quiesce(iio_priv(platform_get_drvdata(pdev)));
++}
++
++static const struct platform_device_id chtwc_adc_ids[] = {
++	{ "cht_wcove_adc" },
++	{ }
++};
++MODULE_DEVICE_TABLE(platform, chtwc_adc_ids);
++
++static struct platform_driver chtwc_adc_driver = {
++	.probe = chtwc_adc_probe,
++	.shutdown = chtwc_adc_shutdown,
++	.id_table = chtwc_adc_ids,
++	.driver = {
++		.name = "cht_wcove_adc",
++		.pm = pm_sleep_ptr(&chtwc_adc_pm_ops),
++	},
++};
++module_platform_driver(chtwc_adc_driver);
++
++MODULE_DESCRIPTION("Cherry Trail Whiskey Cove ADC and factory board NTC conversion");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/iio/inkern.c b/drivers/iio/inkern.c
+index 1f22275de55cae45ec4bc3fb6c7ae5e2e56a2ac8..892daec9140d3caef3e9f96ce8accd38bd00f7e6 100644
+--- a/drivers/iio/inkern.c
++++ b/drivers/iio/inkern.c
+@@ -323,52 +323,38 @@ error_free_chans:
+ static struct iio_channel *iio_channel_get_sys(const char *name,
+ 					       const char *channel_name)
+ {
+-	struct iio_map_internal *c_i = NULL, *c = NULL;
+-	int err;
++	struct iio_map_internal *c_i;
+ 
+ 	if (!(name || channel_name))
+ 		return ERR_PTR(-ENODEV);
+ 
+-	/* first find matching entry the channel map */
+-	scoped_guard(mutex, &iio_map_list_lock) {
+-		list_for_each_entry(c_i, &iio_map_list, l) {
+-			if ((name && strcmp(name, c_i->map->consumer_dev_name) != 0) ||
+-			    (channel_name &&
+-			     strcmp(channel_name, c_i->map->consumer_channel) != 0))
+-				continue;
+-			c = c_i;
+-			iio_device_get(c->indio_dev);
+-			break;
+-		}
+-	}
+-	if (!c)
+-		return ERR_PTR(-ENODEV);
+-
+-	struct iio_channel *channel __free(kfree) =
+-		kzalloc_obj(*channel);
+-	if (!channel) {
+-		err = -ENOMEM;
+-		goto error_no_mem;
+-	}
+-
+-	channel->indio_dev = c->indio_dev;
++	struct iio_channel *channel __free(kfree) = NULL;
+ 
+-	if (c->map->adc_channel_label) {
+-		channel->channel =
+-			iio_chan_spec_from_name(channel->indio_dev,
+-						c->map->adc_channel_label);
+-
+-		if (!channel->channel) {
+-			err = -EINVAL;
+-			goto error_no_mem;
++	/* Resolve every map field while unregister is excluded. The IIO device
++	 * reference keeps the provider alive, not this separately allocated node.
++	 */
++	guard(mutex)(&iio_map_list_lock);
++	list_for_each_entry(c_i, &iio_map_list, l) {
++		if ((name && strcmp(name, c_i->map->consumer_dev_name) != 0) ||
++		    (channel_name &&
++		     strcmp(channel_name, c_i->map->consumer_channel) != 0))
++			continue;
++		channel = kzalloc(sizeof(*channel), GFP_KERNEL);
++		if (!channel)
++			return ERR_PTR(-ENOMEM);
++		channel->indio_dev = c_i->indio_dev;
++		iio_device_get(channel->indio_dev);
++		if (c_i->map->adc_channel_label) {
++			channel->channel = iio_chan_spec_from_name(channel->indio_dev,
++							 c_i->map->adc_channel_label);
++			if (!channel->channel) {
++				iio_device_put(channel->indio_dev);
++				return ERR_PTR(-EINVAL);
++			}
+ 		}
++		return_ptr(channel);
+ 	}
+-
+-	return_ptr(channel);
+-
+-error_no_mem:
+-	iio_device_put(c->indio_dev);
+-	return ERR_PTR(err);
++	return ERR_PTR(-ENODEV);
+ }
+ 
+ struct iio_channel *iio_channel_get(struct device *dev,
+diff --git a/drivers/mfd/intel_soc_pmic_chtwc.c b/drivers/mfd/intel_soc_pmic_chtwc.c
+index f288d830fbdb13ca232aba7882012e387fc635be..162cf7344e9a92b9ab153d7d3adcf89920dda80b 100644
+--- a/drivers/mfd/intel_soc_pmic_chtwc.c
++++ b/drivers/mfd/intel_soc_pmic_chtwc.c
+@@ -50,6 +50,11 @@ static const struct resource cht_wc_ext_charger_resources[] = {
+ 	DEFINE_RES_IRQ(CHT_WC_EXT_CHGR_IRQ),
+ };
+ 
++static const struct resource cht_wc_adc_resources[] = {
++	DEFINE_RES_IRQ(CHT_WC_ADC_IRQ),
++	DEFINE_RES_IRQ_NAMED(CHT_WC_THRM_IRQ, "thermal"),
++};
++
+ static struct mfd_cell cht_wc_dev[] = {
+ 	{
+ 		.name = "cht_wcove_pwrsrc",
+@@ -60,6 +65,11 @@ static struct mfd_cell cht_wc_dev[] = {
+ 		.num_resources = ARRAY_SIZE(cht_wc_ext_charger_resources),
+ 		.resources = cht_wc_ext_charger_resources,
+ 	},
++	{
++		.name = "cht_wcove_adc",
++		.num_resources = ARRAY_SIZE(cht_wc_adc_resources),
++		.resources = cht_wc_adc_resources,
++	},
+ 	{	.name = "cht_wcove_region", },
+ 	{	.name = "cht_wcove_leds", },
+ };
+diff --git a/drivers/power/supply/bq25890_charger.c b/drivers/power/supply/bq25890_charger.c
+index 6af1811909e4e5ac7ecdf50dfc11b0007905c845..ec3c8bd6a811d15a27bb47a9adf1c090f075793f 100644
+--- a/drivers/power/supply/bq25890_charger.c
++++ b/drivers/power/supply/bq25890_charger.c
+@@ -18,6 +18,7 @@
+ #include <linux/usb/phy.h>
+ 
+ #include <linux/acpi.h>
++#include <linux/bitfield.h>
+ #include <linux/of.h>
+ 
+ #define BQ25890_MANUFACTURER		"Texas Instruments"
+@@ -27,6 +28,18 @@
+ #define BQ25895_ID			7
+ #define BQ25896_ID			0
+ 
++#define BQ25890_STATUS_REG		0x0b
++#define BQ25890_STATUS_VBUS		GENMASK(7, 5)
++#define BQ25890_STATUS_CHG		GENMASK(4, 3)
++#define BQ25890_STATUS_PG		BIT(2)
++#define BQ25890_STATUS_VSYS		BIT(0)
++#define BQ25890_FAULT_REG		0x0c
++#define BQ25890_FAULT_BOOST		BIT(6)
++#define BQ25890_FAULT_CHG		GENMASK(5, 4)
++#define BQ25890_FAULT_BAT		BIT(3)
++#define BQ25890_FAULT_NTC		GENMASK(2, 0)
++#define BQ25890_FAULT_LATCHED		GENMASK(7, 3)
++
+ #define PUMP_EXPRESS_START_DELAY	(5 * HZ)
+ #define PUMP_EXPRESS_MAX_TRIES		6
+ #define PUMP_EXPRESS_VBUS_MARGIN_uV	1000000
+@@ -61,10 +74,6 @@ enum bq25890_fields {
+ 	F_FORCE_ICO, F_TMR2X_EN, F_BATFET_DIS, F_JEITA_VSET,
+ 	F_BATFET_DLY, F_BATFET_RST_EN, F_PUMPX_UP, F_PUMPX_DN,	     /* Reg09 */
+ 	F_BOOSTV, F_PFM_OTG_DIS, F_BOOSTI,			     /* Reg0A */
+-	F_VBUS_STAT, F_CHG_STAT, F_PG_STAT, F_SDP_STAT, F_0B_RSVD,
+-	F_VSYS_STAT,						     /* Reg0B */
+-	F_WD_FAULT, F_BOOST_FAULT, F_CHG_FAULT, F_BAT_FAULT,
+-	F_NTC_FAULT,						     /* Reg0C */
+ 	F_FORCE_VINDPM, F_VINDPM,				     /* Reg0D */
+ 	F_THERM_STAT, F_BATV,					     /* Reg0E */
+ 	F_SYSV,							     /* Reg0F */
+@@ -96,6 +105,7 @@ struct bq25890_init_data {
+ struct bq25890_state {
+ 	u8 online;
+ 	u8 hiz;
++	u8 usb_type;
+ 	u8 chrg_status;
+ 	u8 chrg_fault;
+ 	u8 vsys_status;
+@@ -125,13 +135,15 @@ struct bq25890_device {
+ 	bool skip_reset;
+ 	bool read_back_init_data;
+ 	bool force_hiz;
++	bool adc_paused;
++	bool resume_pending;
+ 	u32 pump_express_vbus_max;
+ 	u32 iinlim_percentage;
+ 	enum bq25890_chip_version chip_version;
+ 	struct bq25890_init_data init_data;
+ 	struct bq25890_state state;
+ 
+-	struct mutex lock; /* protect state data */
++	struct mutex lock; /* protect state, HiZ request and sleep flags */
+ };
+ 
+ static DEFINE_IDR(bq25890_id);
+@@ -159,6 +171,16 @@ static const struct regmap_access_table bq25890_volatile_regs = {
+ 	.n_yes_ranges = ARRAY_SIZE(bq25890_volatile_reg_ranges),
+ };
+ 
++static const struct regmap_range bq25890_precious_reg_ranges[] = {
++	/* A generic register dump must not acknowledge this latch. */
++	regmap_reg_range(BQ25890_FAULT_REG, BQ25890_FAULT_REG),
++};
++
++static const struct regmap_access_table bq25890_precious_regs = {
++	.yes_ranges = bq25890_precious_reg_ranges,
++	.n_yes_ranges = ARRAY_SIZE(bq25890_precious_reg_ranges),
++};
++
+ static const struct regmap_config bq25890_regmap_config = {
+ 	.reg_bits = 8,
+ 	.val_bits = 8,
+@@ -168,6 +190,7 @@ static const struct regmap_config bq25890_regmap_config = {
+ 
+ 	.wr_table = &bq25890_writeable_regs,
+ 	.volatile_table = &bq25890_volatile_regs,
++	.precious_table = &bq25890_precious_regs,
+ };
+ 
+ static const struct reg_field bq25890_reg_fields[] = {
+@@ -229,18 +252,6 @@ static const struct reg_field bq25890_reg_fields[] = {
+ 	[F_BOOSTV]		= REG_FIELD(0x0A, 4, 7),
+ 	[F_BOOSTI]		= REG_FIELD(0x0A, 0, 2), // reserved on BQ25895
+ 	[F_PFM_OTG_DIS]		= REG_FIELD(0x0A, 3, 3), // BQ25896 only
+-	/* REG0B */
+-	[F_VBUS_STAT]		= REG_FIELD(0x0B, 5, 7),
+-	[F_CHG_STAT]		= REG_FIELD(0x0B, 3, 4),
+-	[F_PG_STAT]		= REG_FIELD(0x0B, 2, 2),
+-	[F_SDP_STAT]		= REG_FIELD(0x0B, 1, 1), // reserved on BQ25896
+-	[F_VSYS_STAT]		= REG_FIELD(0x0B, 0, 0),
+-	/* REG0C */
+-	[F_WD_FAULT]		= REG_FIELD(0x0C, 7, 7),
+-	[F_BOOST_FAULT]		= REG_FIELD(0x0C, 6, 6),
+-	[F_CHG_FAULT]		= REG_FIELD(0x0C, 4, 5),
+-	[F_BAT_FAULT]		= REG_FIELD(0x0C, 3, 3),
+-	[F_NTC_FAULT]		= REG_FIELD(0x0C, 0, 2),
+ 	/* REG0D */
+ 	[F_FORCE_VINDPM]	= REG_FIELD(0x0D, 7, 7),
+ 	[F_VINDPM]		= REG_FIELD(0x0D, 0, 6),
+@@ -438,6 +449,11 @@ enum bq25890_ntc_fault {
+ 	NTC_FAULT_HOT = 6,
+ };
+ 
++enum bq25895_ntc_fault {
++	BQ25895_NTC_FAULT_BUCK_COLD = 1,
++	BQ25895_NTC_FAULT_BUCK_HOT = 2,
++};
++
+ static bool bq25890_is_adc_property(enum power_supply_property psp)
+ {
+ 	switch (psp) {
+@@ -464,6 +480,49 @@ static int bq25890_get_vbus_voltage(struct bq25890_device *bq)
+ 	return bq25890_find_val(ret, TBL_VBUSV);
+ }
+ 
++static bool bq25890_has_usb_detection(enum bq25890_chip_version chip)
++{
++	/*
++	 * BQ25892 uses its supplier, and the BQ25896 status codes have
++	 * different meanings.
++	 */
++	return chip == BQ25890 || chip == BQ25895;
++}
++
++static enum power_supply_usb_type bq25890_decode_usb_type(unsigned int status)
++{
++	switch (FIELD_GET(BQ25890_STATUS_VBUS, status)) {
++	case 1:
++		return POWER_SUPPLY_USB_TYPE_SDP;
++	case 2:
++		return POWER_SUPPLY_USB_TYPE_CDP;
++	case 3:
++	case 4: /* HVDCP */
++		return POWER_SUPPLY_USB_TYPE_DCP;
++	case 0: /* no input */
++	case 5: /* unknown adapter, 500 mA initial limit */
++	case 6: /* non-standard divider, no confirmed BC1.2 DCP */
++	case 7: /* OTG */
++	default:
++		return POWER_SUPPLY_USB_TYPE_UNKNOWN;
++	}
++}
++
++static int bq25890_get_usb_type(struct bq25890_device *bq)
++{
++	unsigned int status;
++	int ret;
++
++	if (!bq25890_has_usb_detection(bq->chip_version))
++		return POWER_SUPPLY_USB_TYPE_UNKNOWN;
++
++	ret = regmap_read(bq->rmap, BQ25890_STATUS_REG, &status);
++	if (ret)
++		return ret;
++
++	return bq25890_decode_usb_type(status);
++}
++
+ static void bq25890_update_state(struct bq25890_device *bq,
+ 				 enum power_supply_property psp,
+ 				 struct bq25890_state *state)
+@@ -536,15 +595,34 @@ static int bq25890_power_supply_get_property(struct power_supply *psy,
+ 		val->intval = state.online && !state.hiz;
+ 		break;
+ 
++	case POWER_SUPPLY_PROP_USB_TYPE:
++		if (bq->chip_version == BQ25892) {
++			ret = power_supply_get_property_from_supplier(psy,
++							      POWER_SUPPLY_PROP_USB_TYPE,
++							      val);
++			if (ret)
++				val->intval = POWER_SUPPLY_USB_TYPE_UNKNOWN;
++			break;
++		}
++
++		ret = bq25890_get_usb_type(bq);
++		if (ret < 0)
++			return ret;
++		val->intval = ret;
++		break;
++
+ 	case POWER_SUPPLY_PROP_HEALTH:
+-		if (!state.chrg_fault && !state.bat_fault && !state.boost_fault)
+-			val->intval = POWER_SUPPLY_HEALTH_GOOD;
+-		else if (state.bat_fault)
++		if (state.bat_fault)
+ 			val->intval = POWER_SUPPLY_HEALTH_OVERVOLTAGE;
+ 		else if (state.chrg_fault == CHRG_FAULT_TIMER_EXPIRED)
+ 			val->intval = POWER_SUPPLY_HEALTH_SAFETY_TIMER_EXPIRE;
+-		else if (state.chrg_fault == CHRG_FAULT_THERMAL_SHUTDOWN)
++		else if (state.chrg_fault == CHRG_FAULT_THERMAL_SHUTDOWN ||
++			 state.ntc_fault == NTC_FAULT_HOT)
+ 			val->intval = POWER_SUPPLY_HEALTH_OVERHEAT;
++		else if (state.ntc_fault == NTC_FAULT_COLD)
++			val->intval = POWER_SUPPLY_HEALTH_COLD;
++		else if (!state.chrg_fault && !state.boost_fault)
++			val->intval = POWER_SUPPLY_HEALTH_GOOD;
+ 		else
+ 			val->intval = POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
+ 		break;
+@@ -682,13 +760,26 @@ static int bq25890_power_supply_get_property(struct power_supply *psy,
+ 	return 0;
+ }
+ 
++static int bq25890_set_online(struct bq25890_device *bq, bool online)
++{
++	int ret;
++
++	mutex_lock(&bq->lock);
++	ret = bq25890_field_write(bq, F_EN_HIZ, !online);
++	if (!ret)
++		bq->force_hiz = !online;
++	__bq25890_handle_irq(bq);
++	mutex_unlock(&bq->lock);
++
++	return ret;
++}
++
+ static int bq25890_power_supply_set_property(struct power_supply *psy,
+ 					     enum power_supply_property psp,
+ 					     const union power_supply_propval *val)
+ {
+ 	struct bq25890_device *bq = power_supply_get_drvdata(psy);
+-	struct bq25890_state state;
+-	int maxval, ret;
++	int maxval;
+ 	u8 lval;
+ 
+ 	switch (psp) {
+@@ -704,11 +795,7 @@ static int bq25890_power_supply_set_property(struct power_supply *psy,
+ 		lval = bq25890_find_idx(val->intval, TBL_IINLIM);
+ 		return bq25890_field_write(bq, F_IINLIM, lval);
+ 	case POWER_SUPPLY_PROP_ONLINE:
+-		ret = bq25890_field_write(bq, F_EN_HIZ, !val->intval);
+-		if (!ret)
+-			bq->force_hiz = !val->intval;
+-		bq25890_update_state(bq, psp, &state);
+-		return ret;
++		return bq25890_set_online(bq, val->intval);
+ 	default:
+ 		return -EINVAL;
+ 	}
+@@ -778,31 +865,84 @@ static void bq25890_charger_external_power_changed(struct power_supply *psy)
+ 	power_supply_changed(psy);
+ }
+ 
++static int bq25890_read_fault(struct bq25890_device *bq, unsigned int *fault,
++			       bool *latched_event)
++{
++	unsigned int latched, live;
++	int ret;
++
++	/*
++	 * The first REG0C read clears the previous latched flags; the
++	 * second returns present faults. NTC bits are always live.
++	 * REG0C does not support multi-register transfers.
++	 */
++	ret = regmap_read(bq->rmap, BQ25890_FAULT_REG, &latched);
++	if (ret)
++		return ret;
++
++	ret = regmap_read(bq->rmap, BQ25890_FAULT_REG, fault);
++	latched &= BQ25890_FAULT_LATCHED;
++	if (ret) {
++		if (latched) {
++			if (latched_event)
++				*latched_event = true;
++			dev_warn_ratelimited(bq->dev,
++				"Latched charger fault 0x%02x, live read failed: %d\n",
++				latched, ret);
++		}
++		return ret;
++	}
++
++	live = *fault & BQ25890_FAULT_LATCHED;
++	if (latched && latched != live) {
++		if (latched_event)
++			*latched_event = true;
++		dev_warn_ratelimited(bq->dev, "Latched charger fault 0x%02x, live 0x%02x\n",
++				     latched, live);
++	}
++	return 0;
++}
++
+ static int bq25890_get_chip_state(struct bq25890_device *bq,
+-				  struct bq25890_state *state)
++				  struct bq25890_state *state,
++				  bool *latched_event)
+ {
+-	int i, ret;
++	unsigned int status, fault;
++	int hiz, ret;
+ 
+-	struct {
+-		enum bq25890_fields id;
+-		u8 *data;
+-	} state_fields[] = {
+-		{F_CHG_STAT,	&state->chrg_status},
+-		{F_PG_STAT,	&state->online},
+-		{F_EN_HIZ,	&state->hiz},
+-		{F_VSYS_STAT,	&state->vsys_status},
+-		{F_BOOST_FAULT, &state->boost_fault},
+-		{F_BAT_FAULT,	&state->bat_fault},
+-		{F_CHG_FAULT,	&state->chrg_fault},
+-		{F_NTC_FAULT,	&state->ntc_fault}
+-	};
++	if (latched_event)
++		*latched_event = false;
++	/* All four fields describe the same instant, even during detection. */
++	ret = regmap_read(bq->rmap, BQ25890_STATUS_REG, &status);
++	if (ret)
++		return ret;
+ 
+-	for (i = 0; i < ARRAY_SIZE(state_fields); i++) {
+-		ret = bq25890_field_read(bq, state_fields[i].id);
+-		if (ret < 0)
+-			return ret;
++	hiz = bq25890_field_read(bq, F_EN_HIZ);
++	if (hiz < 0)
++		return hiz;
+ 
+-		*state_fields[i].data = ret;
++	ret = bq25890_read_fault(bq, &fault, latched_event);
++	if (ret)
++		return ret;
++
++	state->chrg_status = FIELD_GET(BQ25890_STATUS_CHG, status);
++	state->online = FIELD_GET(BQ25890_STATUS_PG, status);
++	state->hiz = hiz;
++	state->vsys_status = FIELD_GET(BQ25890_STATUS_VSYS, status);
++	state->usb_type = bq25890_has_usb_detection(bq->chip_version) ?
++			  bq25890_decode_usb_type(status) :
++			  POWER_SUPPLY_USB_TYPE_UNKNOWN;
++	state->boost_fault = FIELD_GET(BQ25890_FAULT_BOOST, fault);
++	state->chrg_fault = FIELD_GET(BQ25890_FAULT_CHG, fault);
++	state->bat_fault = FIELD_GET(BQ25890_FAULT_BAT, fault);
++	state->ntc_fault = FIELD_GET(BQ25890_FAULT_NTC, fault);
++
++	/* BQ25895 uses separate buck codes and the common boost codes. */
++	if (bq->chip_version == BQ25895) {
++		if (state->ntc_fault == BQ25895_NTC_FAULT_BUCK_COLD)
++			state->ntc_fault = NTC_FAULT_COLD;
++		else if (state->ntc_fault == BQ25895_NTC_FAULT_BUCK_HOT)
++			state->ntc_fault = NTC_FAULT_HOT;
+ 	}
+ 
+ 	dev_dbg(bq->dev, "S:CHG/PG/HIZ/VSYS=%d/%d/%d/%d, F:CHG/BOOST/BAT/NTC=%d/%d/%d/%d\n",
+@@ -814,47 +954,62 @@ static int bq25890_get_chip_state(struct bq25890_device *bq,
+ 	return 0;
+ }
+ 
+-static irqreturn_t __bq25890_handle_irq(struct bq25890_device *bq)
++static int bq25890_apply_chip_state(struct bq25890_device *bq,
++				    struct bq25890_state *new_state)
+ {
+ 	bool adc_conv_rate, new_adc_conv_rate;
+-	struct bq25890_state new_state;
+ 	int ret;
+ 
+-	ret = bq25890_get_chip_state(bq, &new_state);
+-	if (ret < 0)
+-		return IRQ_NONE;
+-
+-	if (!memcmp(&bq->state, &new_state, sizeof(new_state)))
+-		return IRQ_NONE;
+-
+ 	/*
+-	 * Restore HiZ bit in case it was set by user. The chip does not retain
+-	 * this bit on cable replug, hence the bit must be reset manually here.
++	 * The chip drops HiZ on replug. After sleep the cable could have
++	 * been replugged even if power-good was set before and after sleep.
+ 	 */
+-	if (new_state.online && !bq->state.online && bq->force_hiz) {
+-		ret = bq25890_field_write(bq, F_EN_HIZ, bq->force_hiz);
++	if (new_state->online && !new_state->hiz && bq->force_hiz &&
++	    (!bq->state.online || bq->resume_pending)) {
++		ret = bq25890_field_write(bq, F_EN_HIZ, 1);
+ 		if (ret < 0)
+-			goto error;
+-		new_state.hiz = 1;
++			return ret;
++		new_state->hiz = 1;
+ 	}
+ 
+-	/* Should period ADC sampling be enabled? */
+ 	adc_conv_rate = bq->state.online && !bq->state.hiz;
+-	new_adc_conv_rate = new_state.online && !new_state.hiz;
++	new_adc_conv_rate = new_state->online && !new_state->hiz;
+ 
+-	if (new_adc_conv_rate != adc_conv_rate) {
++	/* A suspended IRQ must not undo suspend's ADC pause. */
++	if (!bq->adc_paused &&
++	    (bq->resume_pending || new_adc_conv_rate != adc_conv_rate)) {
+ 		ret = bq25890_field_write(bq, F_CONV_RATE, new_adc_conv_rate);
+ 		if (ret < 0)
+-			goto error;
++			return ret;
+ 	}
+ 
+-	bq->state = new_state;
++	bq->state = *new_state;
++	bq->resume_pending = false;
+ 	power_supply_changed(bq->charger);
+ 
+-	return IRQ_HANDLED;
+-error:
+-	dev_err(bq->dev, "Error communicating with the chip: %pe\n",
+-		ERR_PTR(ret));
++	return 0;
++}
++
++static irqreturn_t __bq25890_handle_irq(struct bq25890_device *bq)
++{
++	struct bq25890_state new_state;
++	bool latched_event;
++	int ret;
++
++	ret = bq25890_get_chip_state(bq, &new_state, &latched_event);
++	if (ret < 0)
++		return latched_event ? IRQ_HANDLED : IRQ_NONE;
++
++	/* A completed detection can change USB type without changing PG_STAT. */
++	if (!bq->resume_pending &&
++	    !memcmp(&bq->state, &new_state, sizeof(new_state)))
++		return latched_event ? IRQ_HANDLED : IRQ_NONE;
++
++	ret = bq25890_apply_chip_state(bq, &new_state);
++	if (ret < 0)
++		dev_err(bq->dev, "Error communicating with the chip: %pe\n",
++			ERR_PTR(ret));
++
+ 	return IRQ_HANDLED;
+ }
+ 
+@@ -970,7 +1125,31 @@ static int bq25890_hw_init(struct bq25890_device *bq)
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = bq25890_get_chip_state(bq, &bq->state);
++	/*
++	 * Some firmware leaves a conservative VREG programmed even when the
++	 * board's battery profile allows a higher regulation voltage.  Boards
++	 * using linux,read-back-settings may provide only
++	 * ti,battery-regulation-voltage as a targeted correction while all
++	 * other charger settings continue to come from firmware.
++	 */
++	if (bq->read_back_init_data) {
++		u32 vreg_uv;
++
++		ret = device_property_read_u32(bq->dev,
++					       "ti,battery-regulation-voltage",
++					       &vreg_uv);
++		if (!ret) {
++			bq->init_data.vreg = bq25890_find_idx(vreg_uv, TBL_VREG);
++			ret = bq25890_field_write(bq, F_VREG, bq->init_data.vreg);
++			if (ret < 0) {
++				dev_dbg(bq->dev, "Setting board VREG override failed %d\n",
++					ret);
++				return ret;
++			}
++		}
++	}
++
++	ret = bq25890_get_chip_state(bq, &bq->state, NULL);
+ 	if (ret < 0) {
+ 		dev_dbg(bq->dev, "Get state failed %d\n", ret);
+ 		return ret;
+@@ -992,6 +1171,7 @@ static const enum power_supply_property bq25890_power_supply_props[] = {
+ 	POWER_SUPPLY_PROP_STATUS,
+ 	POWER_SUPPLY_PROP_CHARGE_TYPE,
+ 	POWER_SUPPLY_PROP_ONLINE,
++	POWER_SUPPLY_PROP_USB_TYPE,
+ 	POWER_SUPPLY_PROP_HEALTH,
+ 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
+ 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX,
+@@ -1011,6 +1191,10 @@ static char *bq25890_charger_supplied_to[] = {
+ 
+ static const struct power_supply_desc bq25890_power_supply_desc = {
+ 	.type = POWER_SUPPLY_TYPE_USB,
++	.usb_types = BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN) |
++		     BIT(POWER_SUPPLY_USB_TYPE_SDP) |
++		     BIT(POWER_SUPPLY_USB_TYPE_CDP) |
++		     BIT(POWER_SUPPLY_USB_TYPE_DCP),
+ 	.properties = bq25890_power_supply_props,
+ 	.num_properties = ARRAY_SIZE(bq25890_power_supply_props),
+ 	.get_property = bq25890_power_supply_get_property,
+@@ -1588,36 +1772,35 @@ static void bq25890_shutdown(struct i2c_client *client)
+ static int bq25890_suspend(struct device *dev)
+ {
+ 	struct bq25890_device *bq = dev_get_drvdata(dev);
++	int ret;
+ 
+ 	/*
+-	 * If charger is removed, while in suspend, make sure ADC is disabled
+-	 * since it consumes slightly more power.
++	 * Do not leave continuous ADC sampling on if the charger is removed
++	 * during suspend. Serialize this with IRQ-side state updates.
+ 	 */
+-	return bq25890_field_write(bq, F_CONV_RATE, 0);
++	mutex_lock(&bq->lock);
++	ret = bq25890_field_write(bq, F_CONV_RATE, 0);
++	if (!ret)
++		bq->adc_paused = true;
++	mutex_unlock(&bq->lock);
++
++	return ret;
+ }
+ 
+ static int bq25890_resume(struct device *dev)
+ {
+-	int ret;
+ 	struct bq25890_device *bq = dev_get_drvdata(dev);
++	struct bq25890_state new_state;
++	int ret;
+ 
+ 	mutex_lock(&bq->lock);
++	bq->adc_paused = false;
++	/* Keep the restore pending on I2C failure, even for unchanged status. */
++	bq->resume_pending = true;
+ 
+-	ret = bq25890_get_chip_state(bq, &bq->state);
+-	if (ret < 0)
+-		goto unlock;
+-
+-	/* Re-enable ADC only if charger is plugged in. */
+-	if (bq->state.online) {
+-		ret = bq25890_field_write(bq, F_CONV_RATE, 1);
+-		if (ret < 0)
+-			goto unlock;
+-	}
+-
+-	/* signal userspace, maybe state changed while suspended */
+-	power_supply_changed(bq->charger);
+-
+-unlock:
++	ret = bq25890_get_chip_state(bq, &new_state, NULL);
++	if (!ret)
++		ret = bq25890_apply_chip_state(bq, &new_state);
+ 	mutex_unlock(&bq->lock);
+ 
+ 	return ret;
+diff --git a/drivers/power/supply/bq27xxx_battery.c b/drivers/power/supply/bq27xxx_battery.c
+index b6110940f8a7abce40450f7dd3de1448a7daf246..fdc6beba8de1a0b83be2858cb827f26e9498a385 100644
+--- a/drivers/power/supply/bq27xxx_battery.c
++++ b/drivers/power/supply/bq27xxx_battery.c
+@@ -46,6 +46,7 @@
+ 
+ #include <linux/device.h>
+ #include <linux/devm-helpers.h>
++#include <linux/dmi.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+ #include <linux/param.h>
+@@ -1912,7 +1913,17 @@ static int bq27xxx_battery_current_and_status(
+ 		val_curr->intval = curr;
+ 
+ 	if (val_status) {
+-		if (bq27xxx_battery_is_full(di, flags))
++		/*
++		 * Mi Pad 2's BQ27520 can retain FC after unplugging.
++		 * Match the factory driver's discharge precedence when
++		 * the signed current corroborates the DSG flag.
++		 */
++		if (di->chip == BQ2752X && curr < 0 &&
++		    (flags & BQ27XXX_FLAG_DSC) && (flags & BQ27XXX_FLAG_FC) &&
++		    dmi_match(DMI_PRODUCT_NAME, "Mipad2") &&
++		    dmi_match(DMI_SYS_VENDOR, "Xiaomi Inc"))
++			val_status->intval = POWER_SUPPLY_STATUS_DISCHARGING;
++		else if (bq27xxx_battery_is_full(di, flags))
+ 			val_status->intval = POWER_SUPPLY_STATUS_FULL;
+ 		else if (curr > 0)
+ 			val_status->intval = POWER_SUPPLY_STATUS_CHARGING;
+diff --git a/drivers/power/supply/bq27xxx_battery_i2c.c b/drivers/power/supply/bq27xxx_battery_i2c.c
+index bd1d5d046a175dbb6e919d2d1ef7b068eb1cfc32..50c4136ba992b363c7ae41f4ad06d1622d86643c 100644
+--- a/drivers/power/supply/bq27xxx_battery_i2c.c
++++ b/drivers/power/supply/bq27xxx_battery_i2c.c
+@@ -9,13 +9,68 @@
+ #include <linux/delay.h>
+ #include <linux/i2c.h>
+ #include <linux/interrupt.h>
++#include <linux/minmax.h>
+ #include <linux/module.h>
++#include <linux/property.h>
+ #include <linux/unaligned.h>
+ 
+ #include <linux/power/bq27xxx_battery.h>
+ 
+ static DEFINE_IDA(battery_id);
+ 
++#define BQ27XXX_I2C_MAX_ATTEMPTS	10
++#define BQ27XXX_I2C_MAX_RETRY_DELAY_MS	1000
++
++/* Keep the default single attempt; boards with unreliable I2C may opt in. */
++static void bq27xxx_battery_i2c_retry_config(struct i2c_client *client,
++					     u32 *attempts, u32 *delay_ms)
++{
++	*attempts = 1;
++	*delay_ms = 0;
++	device_property_read_u32(&client->dev, "i2c-transfer-attempts", attempts);
++	device_property_read_u32(&client->dev, "i2c-retry-delay-ms", delay_ms);
++	*attempts = clamp_val(*attempts, 1, BQ27XXX_I2C_MAX_ATTEMPTS);
++	*delay_ms = min_t(u32, *delay_ms, BQ27XXX_I2C_MAX_RETRY_DELAY_MS);
++}
++
++static int bq27xxx_battery_i2c_transfer(struct i2c_client *client,
++					struct i2c_msg *msgs, int num)
++{
++	u32 attempts, delay_ms, attempt;
++	int ret = -EIO;
++
++	bq27xxx_battery_i2c_retry_config(client, &attempts, &delay_ms);
++	for (attempt = 0; attempt < attempts; attempt++) {
++		ret = i2c_transfer(client->adapter, msgs, num);
++		if (ret == num)
++			return ret;
++		if (ret >= 0)
++			ret = -EIO;
++		if (attempt + 1 < attempts && delay_ms)
++			msleep(delay_ms);
++	}
++	return ret;
++}
++
++static int bq27xxx_battery_i2c_block_read(struct i2c_client *client, u8 reg,
++					  u8 *data, int len)
++{
++	u32 attempts, delay_ms, attempt;
++	int ret = -EIO;
++
++	bq27xxx_battery_i2c_retry_config(client, &attempts, &delay_ms);
++	for (attempt = 0; attempt < attempts; attempt++) {
++		ret = i2c_smbus_read_i2c_block_data(client, reg, len, data);
++		if (ret == len)
++			return ret;
++		if (ret >= 0)
++			ret = -EIO;
++		if (attempt + 1 < attempts && delay_ms)
++			msleep(delay_ms);
++	}
++	return ret;
++}
++
+ static irqreturn_t bq27xxx_battery_irq_handler_thread(int irq, void *data)
+ {
+ 	struct bq27xxx_device_info *di = data;
+@@ -49,16 +104,19 @@ static int bq27xxx_battery_i2c_read(struct bq27xxx_device_info *di, u8 reg,
+ 	else
+ 		msg[1].len = 2;
+ 
+-	do {
+-		ret = i2c_transfer(client->adapter, msg, ARRAY_SIZE(msg));
+-		if (ret == -EBUSY && ++retry < 3) {
+-			/* sleep 10 milliseconds when busy */
++	/* Do not stack the board's retry policy on top of the generic one. */
++	if (device_property_present(&client->dev, "i2c-transfer-attempts")) {
++		ret = bq27xxx_battery_i2c_transfer(client, msg, ARRAY_SIZE(msg));
++	} else {
++		do {
++			ret = i2c_transfer(client->adapter, msg, ARRAY_SIZE(msg));
++			if (ret != -EBUSY || ++retry >= 3)
++				break;
+ 			usleep_range(10000, 11000);
+-			continue;
+-		}
+-		break;
+-	} while (1);
+-
++		} while (1);
++		if (ret >= 0 && ret != ARRAY_SIZE(msg))
++			ret = -EIO;
++	}
+ 	if (ret < 0)
+ 		return ret;
+ 
+@@ -94,7 +152,7 @@ static int bq27xxx_battery_i2c_write(struct bq27xxx_device_info *di, u8 reg,
+ 	msg.addr = client->addr;
+ 	msg.flags = 0;
+ 
+-	ret = i2c_transfer(client->adapter, &msg, 1);
++	ret = bq27xxx_battery_i2c_transfer(client, &msg, 1);
+ 	if (ret < 0)
+ 		return ret;
+ 	if (ret != 1)
+@@ -111,7 +169,7 @@ static int bq27xxx_battery_i2c_bulk_read(struct bq27xxx_device_info *di, u8 reg,
+ 	if (!client->adapter)
+ 		return -ENODEV;
+ 
+-	ret = i2c_smbus_read_i2c_block_data(client, reg, len, data);
++	ret = bq27xxx_battery_i2c_block_read(client, reg, data, len);
+ 	if (ret < 0)
+ 		return ret;
+ 	if (ret != len)
+@@ -138,7 +196,7 @@ static int bq27xxx_battery_i2c_bulk_write(struct bq27xxx_device_info *di,
+ 	msg.flags = 0;
+ 	msg.len = len + 1;
+ 
+-	ret = i2c_transfer(client->adapter, &msg, 1);
++	ret = bq27xxx_battery_i2c_transfer(client, &msg, 1);
+ 	if (ret < 0)
+ 		return ret;
+ 	if (ret != 1)
+diff --git a/drivers/thermal/intel/int340x_thermal/int3403_thermal.c b/drivers/thermal/intel/int340x_thermal/int3403_thermal.c
+index 65ad648bece7c7394c6d21104edbf21f9ecc0214..2d6bbac3bc8713afd5e23fbc9de7a648d7f461dd 100644
+--- a/drivers/thermal/intel/int340x_thermal/int3403_thermal.c
++++ b/drivers/thermal/intel/int340x_thermal/int3403_thermal.c
+@@ -19,6 +19,7 @@
+ #define INT3403_PERF_CHANGED_EVENT	0x80
+ #define INT3403_PERF_TRIP_POINT_CHANGED	0x81
+ #define INT3403_THERMAL_EVENT		0x90
++#define INT3403_MIPAD2_TRIP_CHANGED	0x91
+ 
+ /* Preserved structure for future expandbility */
+ struct int3403_sensor {
+@@ -50,6 +51,11 @@ static void int3403_notify(acpi_handle handle,
+ 	if (priv->type != INT3403_TYPE_SENSOR || !obj)
+ 		return;
+ 
++	/* The Mi Pad 2 SSDT sends 0x91 after changing its passive trip. */
++	if (event == INT3403_MIPAD2_TRIP_CHANGED &&
++	    int340x_mipad2_pmic_temp_zone(priv->adev))
++		event = INT3403_PERF_TRIP_POINT_CHANGED;
++
+ 	switch (event) {
+ 	case INT3403_PERF_CHANGED_EVENT:
+ 		break;
+diff --git a/drivers/thermal/intel/int340x_thermal/int3406_thermal.c b/drivers/thermal/intel/int340x_thermal/int3406_thermal.c
+index 7b2ad59733b41257301d3e32f492c7c7a2d8ca56..dc57ae73ff4b8b59bbd0c33c6c6698391676efc4 100644
+--- a/drivers/thermal/intel/int340x_thermal/int3406_thermal.c
++++ b/drivers/thermal/intel/int340x_thermal/int3406_thermal.c
+@@ -10,17 +10,22 @@
+ #include <linux/platform_device.h>
+ #include <linux/acpi.h>
+ #include <linux/backlight.h>
++#include <linux/dmi.h>
++#include <linux/string.h>
+ #include <linux/thermal.h>
+ #include <acpi/video.h>
+ 
+ #define INT3406_BRIGHTNESS_LIMITS_CHANGED	0x80
+ 
+ struct int3406_thermal_data {
++	struct mutex lock;
+ 	int upper_limit;
+ 	int lower_limit;
++	bool limit_brightness;
++	unsigned long cooling_state;
+ 	acpi_handle handle;
+ 	struct acpi_video_device_brightness *br;
+-	struct backlight_device *raw_bd;
++	struct backlight_device *backlight;
+ 	struct thermal_cooling_device *cooling_dev;
+ };
+ 
+@@ -34,8 +39,8 @@ struct int3406_thermal_data {
+  * graphics driver, we make the assumption that it represents
+  * the percentage of brightness only
+  */
+-#define ACPI_TO_RAW(v, d) (d->raw_bd->props.max_brightness * v / 100)
+-#define RAW_TO_ACPI(v, d) (v * 100 / d->raw_bd->props.max_brightness)
++#define ACPI_TO_RAW(v, d) (d->backlight->props.max_brightness * v / 100)
++#define RAW_TO_ACPI(v, d) (v * 100 / d->backlight->props.max_brightness)
+ 
+ static int
+ int3406_thermal_get_max_state(struct thermal_cooling_device *cooling_dev,
+@@ -43,16 +48,15 @@ int3406_thermal_get_max_state(struct thermal_cooling_device *cooling_dev,
+ {
+ 	struct int3406_thermal_data *d = cooling_dev->devdata;
+ 
++	guard(mutex)(&d->lock);
+ 	*state = d->upper_limit - d->lower_limit;
+ 	return 0;
+ }
+ 
+-static int
+-int3406_thermal_set_cur_state(struct thermal_cooling_device *cooling_dev,
+-			      unsigned long state)
++static int int3406_thermal_apply_state(struct int3406_thermal_data *d,
++				       unsigned long state)
+ {
+-	struct int3406_thermal_data *d = cooling_dev->devdata;
+-	int acpi_level, raw_level;
++	int acpi_level, raw_level, ret;
+ 
+ 	if (state > d->upper_limit - d->lower_limit)
+ 		return -EINVAL;
+@@ -61,7 +65,23 @@ int3406_thermal_set_cur_state(struct thermal_cooling_device *cooling_dev,
+ 
+ 	raw_level = ACPI_TO_RAW(acpi_level, d);
+ 
+-	return backlight_device_set_brightness(d->raw_bd, raw_level);
++	if (!d->limit_brightness)
++		return backlight_device_set_brightness(d->backlight, raw_level);
++
++	ret = backlight_device_set_brightness_limit(d->backlight, raw_level);
++	if (!ret)
++		d->cooling_state = state;
++	return ret;
++}
++
++static int
++int3406_thermal_set_cur_state(struct thermal_cooling_device *cooling_dev,
++				      unsigned long state)
++{
++	struct int3406_thermal_data *d = cooling_dev->devdata;
++
++	guard(mutex)(&d->lock);
++	return int3406_thermal_apply_state(d, state);
+ }
+ 
+ static int
+@@ -72,7 +92,13 @@ int3406_thermal_get_cur_state(struct thermal_cooling_device *cooling_dev,
+ 	int acpi_level;
+ 	int index;
+ 
+-	acpi_level = RAW_TO_ACPI(d->raw_bd->props.brightness, d);
++	guard(mutex)(&d->lock);
++	if (d->limit_brightness) {
++		*state = d->cooling_state;
++		return 0;
++	}
++
++	acpi_level = RAW_TO_ACPI(d->backlight->props.brightness, d);
+ 
+ 	/*
+ 	 * There is no 1:1 mapping between the firmware interface level
+@@ -125,10 +151,87 @@ static void int3406_thermal_get_limit(struct int3406_thermal_data *d)
+ 	d->upper_limit = d->upper_limit > 0 ? d->upper_limit : d->br->count - 1;
+ }
+ 
++static int int3406_thermal_refresh_limits(struct int3406_thermal_data *d)
++{
++	int old_lower = d->lower_limit, old_upper = d->upper_limit;
++	unsigned long state;
++	int ret = 0;
++
++	int3406_thermal_get_limit(d);
++	if (d->upper_limit < d->lower_limit) {
++		ret = -EINVAL;
++	} else if (d->limit_brightness) {
++		state = min_t(unsigned long, d->cooling_state,
++			      d->upper_limit - d->lower_limit);
++		ret = int3406_thermal_apply_state(d, state);
++	}
++	if (ret) {
++		d->lower_limit = old_lower;
++		d->upper_limit = old_upper;
++	}
++	return ret;
++}
++
+ static void int3406_notify(acpi_handle handle, u32 event, void *data)
+ {
+-	if (event == INT3406_BRIGHTNESS_LIMITS_CHANGED)
+-		int3406_thermal_get_limit(data);
++	struct int3406_thermal_data *d = data;
++	int ret;
++
++	if (event != INT3406_BRIGHTNESS_LIMITS_CHANGED)
++		return;
++
++	{
++		guard(mutex)(&d->lock);
++		ret = int3406_thermal_refresh_limits(d);
++	}
++	if (!ret)
++		thermal_cooling_device_update(d->cooling_dev);
++	else
++		dev_warn_ratelimited(&d->cooling_dev->device,
++				     "Cannot refresh brightness limits: %d\n", ret);
++}
++
++static void int3406_thermal_clear_limit(struct int3406_thermal_data *d)
++{
++	int ret;
++
++	if (!d->limit_brightness)
++		return;
++	ret = backlight_device_set_brightness_limit(d->backlight,
++						    d->backlight->props.max_brightness);
++	if (ret)
++		dev_warn(&d->backlight->dev, "Cannot clear brightness limit: %d\n", ret);
++}
++
++static void int3406_put_backlight(void *data)
++{
++	put_device(data);
++}
++
++static struct backlight_device *int3406_mipad2_backlight(struct device *dev)
++{
++	struct backlight_device *bd;
++	struct device *supplier;
++	int ret;
++
++	/* The LP8556 panel backlight is registered as BACKLIGHT_PLATFORM. */
++	bd = backlight_device_get_by_name("lcd-backlight");
++	if (!bd)
++		return ERR_PTR(-EPROBE_DEFER);
++
++	ret = devm_add_action_or_reset(dev, int3406_put_backlight, &bd->dev);
++	if (ret)
++		return ERR_PTR(ret);
++
++	supplier = bd->dev.parent;
++	if (!supplier || !ACPI_COMPANION(supplier) ||
++	    !acpi_dev_hid_uid_match(ACPI_COMPANION(supplier), "LP855600", NULL))
++		return ERR_PTR(-ENODEV);
++
++	if (!device_link_add(dev, supplier, DL_FLAG_AUTOPROBE_CONSUMER))
++		return ERR_PTR(-ENODEV);
++
++	return bd;
+ }
+ 
+ static int int3406_thermal_probe(struct platform_device *pdev)
+@@ -136,6 +239,7 @@ static int int3406_thermal_probe(struct platform_device *pdev)
+ 	struct acpi_device *adev = ACPI_COMPANION(&pdev->dev);
+ 	struct int3406_thermal_data *d;
+ 	struct backlight_device *bd;
++	acpi_status status;
+ 	int ret;
+ 
+ 	if (!ACPI_HANDLE(&pdev->dev))
+@@ -144,28 +248,47 @@ static int int3406_thermal_probe(struct platform_device *pdev)
+ 	d = devm_kzalloc_obj(&pdev->dev, *d);
+ 	if (!d)
+ 		return -ENOMEM;
++	mutex_init(&d->lock);
+ 	d->handle = ACPI_HANDLE(&pdev->dev);
+ 
+-	bd = backlight_device_get_by_type(BACKLIGHT_RAW);
++	d->limit_brightness = dmi_match(DMI_SYS_VENDOR, "Xiaomi Inc") &&
++			      dmi_match(DMI_PRODUCT_NAME, "Mipad2") &&
++			      !strcmp(acpi_device_bid(adev), "TDSP");
++	if (d->limit_brightness)
++		bd = int3406_mipad2_backlight(&pdev->dev);
++	else
++		bd = backlight_device_get_by_type(BACKLIGHT_RAW);
++	if (IS_ERR(bd))
++		return PTR_ERR(bd);
+ 	if (!bd)
+ 		return -ENODEV;
+-	d->raw_bd = bd;
++	d->backlight = bd;
+ 
+ 	ret = acpi_video_get_levels(ACPI_COMPANION(&pdev->dev), &d->br, NULL);
+ 	if (ret)
+ 		return ret;
+ 
+-	int3406_thermal_get_limit(d);
++	if (d->br->count <= 2) {
++		ret = -EINVAL;
++		goto err_free_levels;
++	}
++	ret = int3406_thermal_refresh_limits(d);
++	if (ret)
++		goto err_free_levels;
+ 
+ 	d->cooling_dev = thermal_cooling_device_register(acpi_device_bid(adev),
+ 							 d, &video_cooling_ops);
+-	if (IS_ERR(d->cooling_dev))
+-		goto err;
++	if (IS_ERR(d->cooling_dev)) {
++		ret = PTR_ERR(d->cooling_dev);
++		goto err_clear_limit;
++	}
+ 
+-	ret = acpi_install_notify_handler(adev->handle, ACPI_DEVICE_NOTIFY,
+-					  int3406_notify, d);
+-	if (ret)
++	status = acpi_install_notify_handler(adev->handle, ACPI_DEVICE_NOTIFY,
++					     int3406_notify, d);
++	if (ACPI_FAILURE(status)) {
++		ret = -ENODEV;
+ 		goto err_cdev;
++	}
+ 
+ 	platform_set_drvdata(pdev, d);
+ 
+@@ -173,16 +296,20 @@ static int int3406_thermal_probe(struct platform_device *pdev)
+ 
+ err_cdev:
+ 	thermal_cooling_device_unregister(d->cooling_dev);
+-err:
++err_clear_limit:
++	int3406_thermal_clear_limit(d);
++err_free_levels:
+ 	kfree(d->br);
+-	return -ENODEV;
++	return ret;
+ }
+ 
+ static void int3406_thermal_remove(struct platform_device *pdev)
+ {
+ 	struct int3406_thermal_data *d = platform_get_drvdata(pdev);
+ 
++	acpi_remove_notify_handler(d->handle, ACPI_DEVICE_NOTIFY, int3406_notify);
+ 	thermal_cooling_device_unregister(d->cooling_dev);
++	int3406_thermal_clear_limit(d);
+ 	kfree(d->br);
+ }
+ 
+diff --git a/drivers/thermal/intel/int340x_thermal/int340x_thermal_zone.c b/drivers/thermal/intel/int340x_thermal/int340x_thermal_zone.c
+index 9451fea1f65c721c9b32f17a1fa858610dd5f723..6aea6a2ade887532dabd6dd3ed87931f0785618f 100644
+--- a/drivers/thermal/intel/int340x_thermal/int340x_thermal_zone.c
++++ b/drivers/thermal/intel/int340x_thermal/int340x_thermal_zone.c
+@@ -7,10 +7,33 @@
+ #include <linux/module.h>
+ #include <linux/init.h>
+ #include <linux/acpi.h>
++#include <linux/iio/consumer.h>
+ #include <linux/thermal.h>
+ #include <linux/units.h>
+ #include "int340x_thermal_zone.h"
+ 
++static int int340x_mipad2_iio_temp(struct acpi_device *adev)
++{
++	static const char * const channels[] = {
++		"mipad2-dptf-str0", "mipad2-dptf-str1", "mipad2-dptf-str2",
++	};
++	unsigned int index = acpi_device_bid(adev)[3] - '0';
++	struct iio_channel *channel;
++	int temp, ret;
++
++	/* The caller identified STR0-3. STR3 has no calibrated IIO source. */
++	if (!IS_REACHABLE(CONFIG_IIO) || index >= ARRAY_SIZE(channels))
++		return THERMAL_TEMP_INVALID;
++
++	/* The ADC may bind after INT3403 or be removed and reloaded. */
++	channel = iio_channel_get(NULL, channels[index]);
++	if (IS_ERR(channel))
++		return THERMAL_TEMP_INVALID;
++	ret = iio_read_channel_attribute(channel, &temp, NULL, IIO_CHAN_INFO_PROCESSED);
++	iio_channel_release(channel);
++	return ret == IIO_VAL_INT ? temp : THERMAL_TEMP_INVALID;
++}
++
+ static int int340x_thermal_get_zone_temp(struct thermal_zone_device *zone,
+ 					 int *temp)
+ {
+@@ -34,6 +57,9 @@ static int int340x_thermal_get_zone_temp(struct thermal_zone_device *zone,
+ 			return conv_temp;
+ 
+ 		*temp = conv_temp * 10;
++	} else if (!tmp && int340x_mipad2_pmic_temp_zone(d->adev)) {
++		/* The SSDT returns zero when it cannot access the PMIC region. */
++		*temp = int340x_mipad2_iio_temp(d->adev);
+ 	} else {
+ 		/* _TMP returns the temperature in tenths of degrees Kelvin */
+ 		*temp = deci_kelvin_to_millicelsius(tmp);
+@@ -207,6 +233,10 @@ static int int340x_update_one_trip(struct thermal_trip *trip, void *arg)
+ 	struct acpi_device *zone_adev = int34x_zone->adev;
+ 	int temp, err;
+ 
++	/* Aux trips are programmed through PATx and have no AML getter. */
++	if (trip->flags & THERMAL_TRIP_FLAG_RW_TEMP)
++		return 0;
++
+ 	switch (trip->type) {
+ 	case THERMAL_TRIP_CRITICAL:
+ 		err = thermal_acpi_critical_trip_temp(zone_adev, &temp);
+diff --git a/drivers/thermal/intel/int340x_thermal/int340x_thermal_zone.h b/drivers/thermal/intel/int340x_thermal/int340x_thermal_zone.h
+index d504e271009aa1de41872b560741dfafdf8beb9f..e1329b64b38a558cd4483d700bf3d25d47e23511 100644
+--- a/drivers/thermal/intel/int340x_thermal/int340x_thermal_zone.h
++++ b/drivers/thermal/intel/int340x_thermal/int340x_thermal_zone.h
+@@ -7,6 +7,9 @@
+ #ifndef __INT340X_THERMAL_ZONE_H__
+ #define __INT340X_THERMAL_ZONE_H__
+ 
++#include <linux/acpi.h>
++#include <linux/dmi.h>
++#include <linux/string.h>
+ #include <acpi/acpi_lpat.h>
+ 
+ #define INT340X_THERMAL_MAX_ACT_TRIP_COUNT	10
+@@ -31,6 +34,17 @@ struct int34x_thermal_zone *int340x_thermal_zone_add(struct acpi_device *,
+ void int340x_thermal_zone_remove(struct int34x_thermal_zone *);
+ void int340x_thermal_update_trips(struct int34x_thermal_zone *int34x_zone);
+ 
++static inline bool int340x_mipad2_pmic_temp_zone(struct acpi_device *adev)
++{
++	const char *name = acpi_device_bid(adev);
++
++	return dmi_match(DMI_SYS_VENDOR, "Xiaomi Inc") &&
++	       dmi_match(DMI_PRODUCT_NAME, "Mipad2") &&
++	       acpi_dev_hid_uid_match(adev, "INT3403", NULL) &&
++	       (!strcmp(name, "STR0") || !strcmp(name, "STR1") ||
++		!strcmp(name, "STR2") || !strcmp(name, "STR3"));
++}
++
+ static inline void int340x_thermal_zone_set_priv_data(
+ 			struct int34x_thermal_zone *tzone, void *priv_data)
+ {

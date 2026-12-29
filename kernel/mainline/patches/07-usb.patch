@@ -1,0 +1,72 @@
+diff --git a/drivers/usb/dwc3/core.c b/drivers/usb/dwc3/core.c
+index f4aa6a01e50013bb3d33f5381999a09e10f039ac..5e0b0b82cd6cd1f236a6a821da18afc4dc24f5fd 100644
+--- a/drivers/usb/dwc3/core.c
++++ b/drivers/usb/dwc3/core.c
+@@ -2542,6 +2542,7 @@ assert_reset:
+ 
+ static int dwc3_suspend_common(struct dwc3 *dwc, pm_message_t msg)
+ {
++	bool enabled_susphy = false;
+ 	u32 reg;
+ 	int i;
+ 	int ret;
+@@ -2555,8 +2556,10 @@ static int dwc3_suspend_common(struct dwc3 *dwc, pm_message_t msg)
+ 		 * TI AM62 platform requires SUSPHY to be
+ 		 * enabled for system suspend to work.
+ 		 */
+-		if (!dwc->susphy_state)
++		if (!dwc->susphy_state) {
+ 			dwc3_enable_susphy(dwc, true);
++			enabled_susphy = true;
++		}
+ 	}
+ 
+ 	switch (dwc->current_dr_role) {
+@@ -2565,7 +2568,7 @@ static int dwc3_suspend_common(struct dwc3 *dwc, pm_message_t msg)
+ 			break;
+ 		ret = dwc3_gadget_suspend(dwc);
+ 		if (ret)
+-			return ret;
++			goto restore_susphy;
+ 		synchronize_irq(dwc->irq_gadget);
+ 		dwc3_core_exit(dwc);
+ 		break;
+@@ -2603,7 +2606,7 @@ static int dwc3_suspend_common(struct dwc3 *dwc, pm_message_t msg)
+ 		if (dwc->current_otg_role == DWC3_OTG_ROLE_DEVICE) {
+ 			ret = dwc3_gadget_suspend(dwc);
+ 			if (ret)
+-				return ret;
++				goto restore_susphy;
+ 			synchronize_irq(dwc->irq_gadget);
+ 		}
+ 
+@@ -2616,6 +2619,12 @@ static int dwc3_suspend_common(struct dwc3 *dwc, pm_message_t msg)
+ 	}
+ 
+ 	return 0;
++
++restore_susphy:
++	/* A failed suspend will not get a matching resume callback. */
++	if (enabled_susphy)
++		dwc3_enable_susphy(dwc, false);
++	return ret;
+ }
+ 
+ static int dwc3_resume_common(struct dwc3 *dwc, pm_message_t msg)
+diff --git a/drivers/usb/dwc3/gadget.c b/drivers/usb/dwc3/gadget.c
+index c7d82a2550f5252bcc4908a2bda5bfbe3968f709..16f769206f14de0631fc86ef5ce0dd158ae64f3f 100644
+--- a/drivers/usb/dwc3/gadget.c
++++ b/drivers/usb/dwc3/gadget.c
+@@ -2843,7 +2843,11 @@ static int dwc3_gadget_soft_connect(struct dwc3 *dwc)
+ 		return ret;
+ 
+ 	dwc3_event_buffers_setup(dwc);
+-	__dwc3_gadget_start(dwc);
++
++	ret = __dwc3_gadget_start(dwc);
++	if (ret)
++		return ret;
++
+ 	return dwc3_gadget_run_stop(dwc, true);
+ }
+ 

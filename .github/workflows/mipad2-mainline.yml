@@ -1,0 +1,41 @@
+name: Mi Pad 2 mainline 7.4
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [codex/mipad2-7.2-integrated]
+    paths:
+      - kernel/mainline/**
+      - .github/workflows/mipad2-mainline.yml
+permissions:
+  contents: read
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      JOBS: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install build and test dependencies
+        run: |
+          echo "WORK=$RUNNER_TEMP/latte" >> "$GITHUB_ENV"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential bc bison flex \
+            libssl-dev libelf-dev zstd clang llvm lld libclang-rt-dev xz-utils kmod \
+            qemu-system-x86 ovmf busybox-static btrfs-progs cpio grub-common
+      - name: Build from kernel.org and verify signed modules
+        run: bash kernel/mainline/build.sh
+      - name: Check menu rendering and boot this kernel without AVX or BMI
+        run: |
+          bash kernel/mainline/tools/test-menu.sh
+          bash kernel/mainline/tools/boot-vm.sh "$WORK"/package.*/artifacts "$WORK/efi"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mipad2-7.4-ml1-lab
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            ${{ runner.temp }}/latte/package.*/artifacts/
+            ${{ runner.temp }}/latte/efi/

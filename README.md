@@ -1,3 +1,5 @@
+> **主线适配预览**：[用一条命令构建 Linux 7.4 + 小米平板 2 补丁](kernel/mainline/README.md)。已通过本地虚拟机启动，尚未实机验收，不替换 LPAT31。
+
 > **7.2.15 独立预览**：[GitHub 构建与验收范围](kernel/QUALIFIED_SOURCE_PREVIEW_7_2.md)。以下旧版刷机说明不等同于此预览的实机验收。
 
 # 小米平板 2 CachyOS 一键刷机包

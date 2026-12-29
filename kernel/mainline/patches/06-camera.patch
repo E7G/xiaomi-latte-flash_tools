@@ -1,0 +1,5613 @@
+diff --git a/drivers/media/i2c/Kconfig b/drivers/media/i2c/Kconfig
+index 11c30252540e9ceb0bef6c60f1d4a89a9e5928f4..21defd0889270a17c85122f52c65dfab6b90fa06 100644
+--- a/drivers/media/i2c/Kconfig
++++ b/drivers/media/i2c/Kconfig
+@@ -886,7 +886,7 @@ config VIDEO_T4KA3
+ 	select V4L2_CCI_I2C
+ 	help
+ 	  This is a Video4Linux2 sensor driver for the Toshiba T4KA3 8 MP
+-	  camera sensor.
++	  camera sensor used as the rear camera on the Xiaomi Mi Pad 2.
+ 
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called t4ka3.
+diff --git a/drivers/media/i2c/dw9719.c b/drivers/media/i2c/dw9719.c
+index 5d5da0439dba01e5d9c458e6c357d579b5c54157..1d5e4a7e84bbc5470ea10a98315e6418d9a50d29 100644
+--- a/drivers/media/i2c/dw9719.c
++++ b/drivers/media/i2c/dw9719.c
+@@ -10,6 +10,7 @@
+ 
+ #include <linux/delay.h>
+ #include <linux/i2c.h>
++#include <linux/minmax.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/regulator/consumer.h>
+ #include <linux/types.h>
+@@ -107,7 +108,9 @@ static int dw9719_power_down(struct dw9719_device *dw9719)
+ 	 */
+ 	if (cci_write(dw9719->regmap, reg_pwr, DW9719_SHUTDOWN, NULL))
+ 		dev_err(dw9719->dev, "Error writing to power register\n");
+-	return regulator_disable(dw9719->regulator);
++	if (dw9719->regulator)
++		return regulator_disable(dw9719->regulator);
++	return 0;
+ }
+ 
+ static int dw9719_power_up(struct dw9719_device *dw9719, bool detect)
+@@ -117,9 +120,12 @@ static int dw9719_power_up(struct dw9719_device *dw9719, bool detect)
+ 	int ret;
+ 	int err;
+ 
+-	ret = regulator_enable(dw9719->regulator);
+-	if (ret)
+-		return ret;
++	ret = 0;
++	if (dw9719->regulator) {
++		ret = regulator_enable(dw9719->regulator);
++		if (ret)
++			return ret;
++	}
+ 
+ 	/*
+ 	 * Need 100us to transition from SHUTDOWN to STANDBY.
+@@ -132,6 +138,8 @@ static int dw9719_power_up(struct dw9719_device *dw9719, bool detect)
+ 	/* the jiggle is expected to fail, don't even log that as error */
+ 	fsleep(200);
+ 	cci_write(dw9719->regmap, reg_pwr, DW9719_STANDBY, &ret);
++	if (ret)
++		goto err_power_down;
+ 
+ 	if (detect) {
+ 		/* These models do not have an INFO register */
+@@ -150,7 +158,7 @@ static int dw9719_power_up(struct dw9719_device *dw9719, bool detect)
+ 
+ 		ret = cci_read(dw9719->regmap, DW9719_INFO, &val, NULL);
+ 		if (ret < 0)
+-			return ret;
++			goto err_power_down;
+ 
+ 		switch (val) {
+ 		case DW9719_ID:
+@@ -168,7 +176,8 @@ static int dw9719_power_up(struct dw9719_device *dw9719, bool detect)
+ 		default:
+ 			dev_err(dw9719->dev,
+ 				"Error unknown device id 0x%02llx\n", val);
+-			return -ENXIO;
++			ret = -ENXIO;
++			goto err_power_down;
+ 		}
+ 
+ props:
+@@ -219,8 +228,12 @@ props:
+ 	}
+ 
+ 	if (ret)
+-		dw9719_power_down(dw9719);
++		goto err_power_down;
+ 
++	return 0;
++
++err_power_down:
++	dw9719_power_down(dw9719);
+ 	return ret;
+ }
+ 
+@@ -266,13 +279,16 @@ static int dw9719_suspend(struct device *dev)
+ 	int ret;
+ 	int val;
+ 
+-	for (val = dw9719->ctrls.focus->val; val >= 0;
+-	     val -= DW9719_CTRL_STEPS) {
++	/* Include zero even when the cached position is not step-aligned. */
++	for (val = dw9719->ctrls.focus->val; ;
++	     val = max(val - DW9719_CTRL_STEPS, 0)) {
+ 		ret = dw9719_t_focus_abs(dw9719, val);
+ 		if (ret)
+ 			return ret;
+ 
+ 		usleep_range(DW9719_CTRL_DELAY_US, DW9719_CTRL_DELAY_US + 10);
++		if (!val)
++			break;
+ 	}
+ 
+ 	return dw9719_power_down(dw9719);
+@@ -290,7 +306,8 @@ static int dw9719_resume(struct device *dev)
+ 	if (ret)
+ 		return ret;
+ 
+-	for (val = current_focus % DW9719_CTRL_STEPS; val < current_focus;
++	/* Restore the cached focus position after the final ramp step. */
++	for (val = current_focus % DW9719_CTRL_STEPS; val <= current_focus;
+ 	     val += DW9719_CTRL_STEPS) {
+ 		ret = dw9719_t_focus_abs(dw9719, val);
+ 		if (ret)
+@@ -367,10 +384,17 @@ static int dw9719_probe(struct i2c_client *client)
+ 
+ 	dw9719->dev = &client->dev;
+ 
+-	dw9719->regulator = devm_regulator_get(&client->dev, "vdd");
+-	if (IS_ERR(dw9719->regulator))
+-		return dev_err_probe(&client->dev, PTR_ERR(dw9719->regulator),
+-				     "getting regulator\n");
++	dw9719->regulator = devm_regulator_get_optional(&client->dev, "vdd");
++	if (IS_ERR(dw9719->regulator)) {
++		ret = PTR_ERR(dw9719->regulator);
++		if (ret == -ENODEV || ret == -ENOSYS) {
++			/* Mi Pad 2 firmware powers the VCM with the sensor. */
++			dw9719->regulator = NULL;
++			dev_dbg(&client->dev, "no vdd regulator; using sensor power domain\n");
++		} else {
++			return dev_err_probe(&client->dev, ret, "getting regulator\n");
++		}
++	}
+ 
+ 	v4l2_i2c_subdev_init(&dw9719->sd, client, &dw9719_ops);
+ 	dw9719->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
+diff --git a/drivers/media/i2c/ov5693.c b/drivers/media/i2c/ov5693.c
+index 496c3cb5870149f4de7164a808d32b3e1930589d..bd1dd6d629295f33f914930042f671f5da81a0ac 100644
+--- a/drivers/media/i2c/ov5693.c
++++ b/drivers/media/i2c/ov5693.c
+@@ -15,9 +15,14 @@
+ #include <linux/acpi.h>
+ #include <linux/clk.h>
+ #include <linux/delay.h>
++#include <linux/dmi.h>
+ #include <linux/device.h>
++#include <linux/err.h>
++#include <linux/gcd.h>
+ #include <linux/i2c.h>
++#include <linux/math64.h>
+ #include <linux/module.h>
++#include <linux/nvmem-provider.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/regulator/consumer.h>
+ #include <linux/slab.h>
+@@ -44,6 +49,20 @@
+ /* Yes, this is right. The datasheet for the OV5693 gives its ID as 0x5690 */
+ #define OV5693_CHIP_ID				0x5690
+ 
++/* Mi Pad 2 front-camera OTP banks, from Xiaomi's Android driver. */
++#define OV5693_MIPAD2_OTP_START_REG		0x3d00
++#define OV5693_MIPAD2_OTP_READ_REG		0x3d81
++#define OV5693_MIPAD2_OTP_BANK_REG		0x3d84
++#define OV5693_MIPAD2_OTP_FRAME_OFF_REG		0x4202
++#define OV5693_MIPAD2_OTP_BANKS			26
++#define OV5693_MIPAD2_OTP_BANK_SIZE		16
++#define OV5693_MIPAD2_OTP_SIZE \
++	(OV5693_MIPAD2_OTP_BANKS * OV5693_MIPAD2_OTP_BANK_SIZE)
++#define OV5693_MIPAD2_OTP_TYPE			0x3a
++#define OV5693_MIPAD2_OTP_CAL_SIZE		320
++#define OV5693_MIPAD2_OTP_DATA_OFFSET		(3 * OV5693_MIPAD2_OTP_BANK_SIZE)
++#define OV5693_MIPAD2_OTP_DATA_SIZE		(23 * OV5693_MIPAD2_OTP_BANK_SIZE)
++
+ /* Exposure */
+ #define OV5693_EXPOSURE_CTRL_REG		CCI_REG24(0x3500)
+ #define OV5693_EXPOSURE_CTRL_MASK		GENMASK(19, 4)
+@@ -69,6 +88,11 @@
+ #define OV5693_DIGITAL_GAIN_MAX			4095
+ #define OV5693_DIGITAL_GAIN_DEF			1024
+ #define OV5693_DIGITAL_GAIN_STEP		1
++#define OV5693_COLOR_BALANCE_MIN		256
++#define OV5693_COLOR_BALANCE_MAX		4095
++#define OV5693_COLOR_BALANCE_UNITY		1024
++#define OV5693_RED_BALANCE_DEF			1650
++#define OV5693_BLUE_BALANCE_DEF			1633
+ 
+ /* Timing and Format */
+ #define OV5693_CROP_START_X_REG			CCI_REG16(0x3800)
+@@ -126,6 +150,10 @@
+ #define OV5693_XVCLK_FREQ			19200000
+ #define OV5693_LINK_FREQ_419_2MHZ		419200000
+ #define OV5693_PIXEL_RATE			167680000
++#define OV5693_MIPAD2_PIXEL_RATE			160000000
++#define OV5693_MIPAD2_DEFAULT_FPS		30
++#define OV5693_MIPAD2_VBLANK_BINNED		16
++#define OV5693_MIPAD2_VBLANK_UNBINNED		24
+ 
+ #define to_ov5693_sensor(x) container_of(x, struct ov5693_device, sd)
+ 
+@@ -152,6 +180,18 @@ struct ov5693_device {
+ 	/* Gate the MIPI clock lane when idle (CSI-2 non-continuous clock) */
+ 	bool clock_ncont;
+ 
++	/* Mi Pad 2 front-module factory calibration cache. */
++	struct nvmem_device *otp_nvmem;
++	struct nvmem_device *otp_cal_nvmem;
++	u8 otp_data[OV5693_MIPAD2_OTP_SIZE];
++	u8 otp_cal_data[OV5693_MIPAD2_OTP_CAL_SIZE];
++	bool otp_cached;
++	bool otp_cal_cached;
++	bool streaming;
++	bool needs_reinit;
++	unsigned int pixel_rate;
++	bool mipad2;
++
+ 	struct ov5693_mode {
+ 		struct v4l2_rect crop;
+ 		struct v4l2_mbus_framefmt format;
+@@ -172,6 +212,8 @@ struct ov5693_device {
+ 		struct v4l2_ctrl *exposure;
+ 		struct v4l2_ctrl *analogue_gain;
+ 		struct v4l2_ctrl *digital_gain;
++		struct v4l2_ctrl *red_balance;
++		struct v4l2_ctrl *blue_balance;
+ 		struct v4l2_ctrl *hflip;
+ 		struct v4l2_ctrl *vflip;
+ 		struct v4l2_ctrl *hblank;
+@@ -180,6 +222,389 @@ struct ov5693_device {
+ 	} ctrls;
+ };
+ 
++static int ov5693_enable_streaming(struct ov5693_device *ov5693, bool enable);
++
++static bool ov5693_has_mipad2_otp(struct ov5693_device *ov5693)
++{
++	return dmi_match(DMI_SYS_VENDOR, "Xiaomi Inc") &&
++	       dmi_match(DMI_PRODUCT_NAME, "Mipad2") &&
++	       ACPI_COMPANION(ov5693->dev);
++}
++
++static int ov5693_mipad2_read_otp_bank(struct ov5693_device *ov5693,
++				       unsigned int bank, u8 *data)
++{
++	unsigned int i;
++	u64 value;
++	int ret = 0;
++
++	cci_write(ov5693->regmap, CCI_REG8(OV5693_MIPAD2_OTP_BANK_REG),
++		  0xc0 | bank, &ret);
++	cci_write(ov5693->regmap, CCI_REG8(OV5693_MIPAD2_OTP_READ_REG), 1,
++		  &ret);
++	if (ret)
++		return ret;
++
++	usleep_range(5000, 6000);
++
++	for (i = 0; i < OV5693_MIPAD2_OTP_BANK_SIZE; i++) {
++		ret = cci_read(ov5693->regmap,
++			       CCI_REG8(OV5693_MIPAD2_OTP_START_REG + i),
++			       &value, NULL);
++		if (ret)
++			return ret;
++		data[i] = value;
++	}
++
++	return 0;
++}
++
++static int ov5693_mipad2_fetch_otp(struct ov5693_device *ov5693)
++{
++	unsigned int bank;
++	int frame_ret, stream_ret;
++	int ret;
++
++	if (ov5693->otp_cached)
++		return 0;
++	if (ov5693->streaming || ov5693->needs_reinit)
++		return -EBUSY;
++
++	/*
++	 * Xiaomi's Android driver enables streaming while reading the sensor's
++	 * OTP window. Do the same, but only while the V4L2 stream is idle.
++	 * The caller has already runtime-resumed the sensor before taking lock.
++	 */
++	ret = cci_write(ov5693->regmap, CCI_REG8(OV5693_MIPAD2_OTP_FRAME_OFF_REG),
++			0x00, NULL);
++	if (ret)
++		goto restore;
++
++	ret = ov5693_enable_streaming(ov5693, true);
++	if (ret)
++		goto restore;
++
++	for (bank = 0; bank < OV5693_MIPAD2_OTP_BANKS; bank++) {
++		u8 *bank_data = &ov5693->otp_data[bank * OV5693_MIPAD2_OTP_BANK_SIZE];
++
++		ret = ov5693_mipad2_read_otp_bank(ov5693, bank, bank_data);
++		if (ret)
++			break;
++	}
++
++restore:
++	/* Even a failed I2C write can leave the sensor state uncertain. */
++	frame_ret = cci_write(ov5693->regmap,
++			     CCI_REG8(OV5693_MIPAD2_OTP_FRAME_OFF_REG),
++			     0x0f, NULL);
++	stream_ret = ov5693_enable_streaming(ov5693, false);
++	if (frame_ret || stream_ret) {
++		/* Force the normal sensor reinitialization before the next stream. */
++		ov5693->needs_reinit = true;
++		if (!ret)
++			ret = frame_ret ?: stream_ret;
++	}
++	if (ret)
++		return ret;
++
++	if (ov5693->otp_data[0] != OV5693_MIPAD2_OTP_TYPE) {
++		dev_err(ov5693->dev,
++			"invalid Mi Pad 2 front-camera OTP type 0x%02x\n",
++			ov5693->otp_data[0]);
++		return -EBADMSG;
++	}
++
++	ov5693->otp_cached = true;
++	dev_info(ov5693->dev,
++		 "cached Mi Pad 2 front-camera OTP (%u raw banks)\n",
++		 OV5693_MIPAD2_OTP_BANKS);
++
++	return 0;
++}
++
++/*
++ * Repack the Mi Pad 2 factory OTP into Xiaomi's 320-byte AtomISP layout.
++ * The source layout and checksum rules match Xiaomi's Android OV5693 driver.
++ */
++static bool ov5693_mipad2_otp_checksum(const u8 *data, size_t size, u8 expected)
++{
++	u8 sum = 0;
++	size_t i;
++
++	for (i = 0; i < size; i++)
++		sum = (sum + data[i]) % 255;
++
++	return (u8)(sum + 1) == expected;
++}
++
++static bool ov5693_mipad2_otp_group_valid(const u8 *data)
++{
++	return (data[0] & 0xc0) == 0x40;
++}
++
++static u16 ov5693_mipad2_otp_crc16(const u8 *data, size_t size)
++{
++	u16 crc = 0;
++	size_t i;
++	int bit;
++
++	for (i = 0; i < size; i++) {
++		crc ^= data[i];
++		for (bit = 0; bit < 8; bit++)
++			crc = (crc >> 1) ^ ((crc & 1) ? 0xa001 : 0);
++	}
++
++	return crc;
++}
++
++static int ov5693_mipad2_parse_otp(const u8 *raw, u8 *cal)
++{
++	const u8 *data = raw + OV5693_MIPAD2_OTP_DATA_OFFSET;
++	unsigned int module_bank = 1;
++	unsigned int module_offset = 0;
++	unsigned int light_offset = 38;
++	unsigned int light_data_offset = 38;
++	unsigned int lsc_offset = 79;
++	unsigned int i, j;
++	u16 crc;
++	u8 module;
++
++	if (raw[0] != OV5693_MIPAD2_OTP_TYPE)
++		return -EBADMSG;
++
++	/* Android validates the metadata bank before interpreting its group flag. */
++	if (!ov5693_mipad2_otp_checksum(raw + 1 * OV5693_MIPAD2_OTP_BANK_SIZE + 1,
++					14, raw[1 * OV5693_MIPAD2_OTP_BANK_SIZE + 15]))
++		return -EBADMSG;
++	if ((raw[1 * OV5693_MIPAD2_OTP_BANK_SIZE] & 0xc0) == 0x00 ||
++	    (raw[1 * OV5693_MIPAD2_OTP_BANK_SIZE] & 0xc0) == 0xc0)
++		module_bank = 2;
++
++	if (!ov5693_mipad2_otp_checksum(raw + module_bank * OV5693_MIPAD2_OTP_BANK_SIZE + 1,
++					14, raw[module_bank * OV5693_MIPAD2_OTP_BANK_SIZE + 15]))
++		return -EBADMSG;
++	if ((raw[module_bank * OV5693_MIPAD2_OTP_BANK_SIZE] & 0xc0) != 0x40)
++		return -EBADMSG;
++	module = raw[module_bank * OV5693_MIPAD2_OTP_BANK_SIZE + 1];
++
++	memset(cal, 0, OV5693_MIPAD2_OTP_CAL_SIZE);
++
++	/* Module and light-source-1 data use one of two 19-byte groups. */
++	if (!ov5693_mipad2_otp_group_valid(data))
++		module_offset = 19;
++	if (!ov5693_mipad2_otp_group_valid(data + module_offset) ||
++	    !ov5693_mipad2_otp_checksum(data + module_offset + 1, 17,
++					data[module_offset ? 37 : 18]))
++		return -EBADMSG;
++	/* Android skips the three-byte prefix only for the fallback group. */
++	i = module_offset ? module_offset + 3 : module_offset;
++	cal[0] = data[i + 1];
++	cal[1] = data[i + 2];
++	cal[13] = data[i + 3];
++	cal[14] = data[i + 4];
++	cal[16] = data[i + 5];
++	cal[18] = data[i + 6];
++	cal[19] = data[i + 7];
++	cal[302] = data[i + 8];
++	cal[303] = data[i + 9];
++	cal[306] = data[i + 10];
++	cal[307] = data[i + 11];
++	cal[310] = data[i + 12];
++	cal[311] = data[i + 13];
++	cal[314] = data[i + 14];
++	cal[315] = data[i + 15];
++
++	/* Light-source-2 values are stored in a second pair of groups. */
++	if (!ov5693_mipad2_otp_group_valid(data + light_offset)) {
++		light_offset += 19;
++		light_data_offset = light_offset + 3;
++	}
++	if (!ov5693_mipad2_otp_group_valid(data + light_offset) ||
++	    !ov5693_mipad2_otp_checksum(data + light_offset + 1, 17,
++					data[light_offset == 38 ? 56 : 75]))
++		return -EBADMSG;
++	i = light_data_offset;
++	cal[15] = data[i + 4];
++	cal[17] = data[i + 5];
++	cal[304] = data[i + 8];
++	cal[305] = data[i + 9];
++	cal[308] = data[i + 10];
++	cal[309] = data[i + 11];
++	cal[312] = data[i + 12];
++	cal[313] = data[i + 13];
++	cal[316] = data[i + 14];
++	cal[317] = data[i + 15];
++
++	/* Android supplies a fixed AF block because this module has no AF OTP. */
++	cal[2] = 1;
++	cal[3] = 0;
++	cal[4] = 10;
++	cal[5] = 0x8a;
++	cal[6] = 0x02;
++	cal[7] = 0x2c;
++	cal[8] = 0x01;
++	cal[9] = 0x64;
++	cal[10] = 0x00;
++	cal[11] = 0x84;
++	cal[12] = 0x03;
++
++	if ((data[lsc_offset] & 0xf0) != 0x50 ||
++	    !ov5693_mipad2_otp_checksum(data + lsc_offset + 1, 141, data[221]))
++		return -EBADMSG;
++	cal[20] = data[lsc_offset + 1];
++	if (module == 1) {
++		for (j = 0; j < 4; j++)
++			for (i = 0; i < 35; i++)
++				cal[21 + i + 35 * j] =
++					data[lsc_offset + 1 + (j + 1) * 35 - i];
++	} else {
++		for (j = 0; j < 20; j++)
++			for (i = 0; i < 7; i++)
++				cal[21 + i + 7 * j] =
++					data[lsc_offset + 1 + (j + 1) * 7 - i];
++	}
++
++	/* Second light-source grid begins at bank 17 (payload offset 224). */
++	lsc_offset = 224;
++	if (!ov5693_mipad2_otp_checksum(data + lsc_offset, 141, data[365]))
++		return -EBADMSG;
++	cal[161] = data[lsc_offset];
++	if (module == 1) {
++		for (j = 0; j < 4; j++)
++			for (i = 0; i < 35; i++)
++				cal[162 + 35 * j + i] =
++					data[lsc_offset + (j + 1) * 35 - i];
++	} else {
++		for (j = 0; j < 20; j++)
++			for (i = 0; i < 7; i++)
++				cal[162 + 7 * j + i] =
++					data[lsc_offset + (j + 1) * 7 - i];
++	}
++
++	crc = ov5693_mipad2_otp_crc16(cal, OV5693_MIPAD2_OTP_CAL_SIZE - 2);
++	cal[OV5693_MIPAD2_OTP_CAL_SIZE - 2] = crc & 0xff;
++	cal[OV5693_MIPAD2_OTP_CAL_SIZE - 1] = crc >> 8;
++
++	return 0;
++}
++
++static int ov5693_mipad2_otp_cal_read(void *context, unsigned int offset,
++				      void *val, size_t bytes)
++{
++	struct ov5693_device *ov5693 = context;
++	int ret;
++
++	if (offset > OV5693_MIPAD2_OTP_CAL_SIZE ||
++	    bytes > OV5693_MIPAD2_OTP_CAL_SIZE - offset)
++		return -EINVAL;
++	if (!bytes)
++		return 0;
++
++	ret = pm_runtime_resume_and_get(ov5693->dev);
++	if (ret < 0) {
++		dev_err_ratelimited(ov5693->dev,
++			"Mi Pad 2 calibrated OTP power-up failed: %pe\n",
++			ERR_PTR(ret));
++		return ret;
++	}
++
++	mutex_lock(&ov5693->lock);
++	ret = ov5693_mipad2_fetch_otp(ov5693);
++	if (!ret && !ov5693->otp_cal_cached) {
++		ret = ov5693_mipad2_parse_otp(ov5693->otp_data,
++					      ov5693->otp_cal_data);
++		if (!ret)
++			ov5693->otp_cal_cached = true;
++	}
++	if (ret)
++		dev_err_ratelimited(ov5693->dev,
++			"Mi Pad 2 calibrated OTP read failed: %pe\n",
++			ERR_PTR(ret));
++	if (!ret)
++		memcpy(val, ov5693->otp_cal_data + offset, bytes);
++	mutex_unlock(&ov5693->lock);
++
++	pm_runtime_put_autosuspend(ov5693->dev);
++	return ret;
++}
++
++static int ov5693_mipad2_otp_read(void *context, unsigned int offset,
++				  void *val, size_t bytes)
++{
++	struct ov5693_device *ov5693 = context;
++	int ret;
++
++	if (offset > OV5693_MIPAD2_OTP_SIZE ||
++	    bytes > OV5693_MIPAD2_OTP_SIZE - offset)
++		return -EINVAL;
++	if (!bytes)
++		return 0;
++
++	/*
++	 * Runtime resume takes ov5693->lock, so wake the device before taking
++	 * the same lock here. This avoids self-deadlock from a suspended state.
++	 */
++	ret = pm_runtime_resume_and_get(ov5693->dev);
++	if (ret < 0) {
++		dev_err_ratelimited(ov5693->dev,
++			"Mi Pad 2 raw OTP power-up failed: %pe\n", ERR_PTR(ret));
++		return ret;
++	}
++
++	mutex_lock(&ov5693->lock);
++	ret = ov5693_mipad2_fetch_otp(ov5693);
++	if (ret)
++		dev_err_ratelimited(ov5693->dev,
++			"Mi Pad 2 raw OTP read failed: %pe\n",
++			ERR_PTR(ret));
++	if (!ret)
++		memcpy(val, ov5693->otp_data + offset, bytes);
++	mutex_unlock(&ov5693->lock);
++
++	pm_runtime_put_autosuspend(ov5693->dev);
++	return ret;
++}
++
++static int ov5693_register_mipad2_otp(struct ov5693_device *ov5693)
++{
++	struct nvmem_config raw_config = {
++		.dev = ov5693->dev,
++		.name = "mipad2-ov5693-otp-raw",
++		.id = NVMEM_DEVID_NONE,
++		.type = NVMEM_TYPE_OTP,
++		.read_only = true,
++		.root_only = false,
++		.reg_read = ov5693_mipad2_otp_read,
++		.size = OV5693_MIPAD2_OTP_SIZE,
++		.word_size = 1,
++		.stride = 1,
++		.priv = ov5693,
++	};
++	struct nvmem_config cal_config = {
++		.dev = ov5693->dev,
++		.name = "mipad2-ov5693-otp-calibrated",
++		.id = NVMEM_DEVID_NONE,
++		.type = NVMEM_TYPE_OTP,
++		.read_only = true,
++		.root_only = false,
++		.reg_read = ov5693_mipad2_otp_cal_read,
++		.size = OV5693_MIPAD2_OTP_CAL_SIZE,
++		.word_size = 1,
++		.stride = 1,
++		.priv = ov5693,
++	};
++
++	if (!ov5693_has_mipad2_otp(ov5693))
++		return 0;
++
++	ov5693->otp_nvmem = devm_nvmem_register(ov5693->dev, &raw_config);
++	if (IS_ERR(ov5693->otp_nvmem))
++		return PTR_ERR(ov5693->otp_nvmem);
++
++	ov5693->otp_cal_nvmem = devm_nvmem_register(ov5693->dev, &cal_config);
++	return PTR_ERR_OR_ZERO(ov5693->otp_cal_nvmem);
++}
++
+ static const struct cci_reg_sequence ov5693_global_regs[] = {
+ 	{CCI_REG8(0x3016), 0xf0},
+ 	{CCI_REG8(0x3017), 0xf0},
+@@ -434,16 +859,27 @@ static int ov5693_get_gain(struct ov5693_device *ov5693, u32 *gain)
+ 	return ret;
+ }
+ 
+-static int ov5693_digital_gain_configure(struct ov5693_device *ov5693,
+-					 u32 gain)
++static int ov5693_color_gain_configure(struct ov5693_device *ov5693)
+ {
++	u32 gain = ov5693->ctrls.digital_gain->val & OV5693_MWB_GAIN_MASK;
++	u32 red_gain;
++	u32 blue_gain;
+ 	int ret = 0;
+ 
+-	gain &= OV5693_MWB_GAIN_MASK;
++	/*
++	 * RED_BALANCE and BLUE_BALANCE are Q10 multipliers. Keep
++	 * DIGITAL_GAIN as the common/green gain and scale R/B around it.
++	 */
++	red_gain = DIV_ROUND_CLOSEST(gain * ov5693->ctrls.red_balance->val,
++				     OV5693_COLOR_BALANCE_UNITY);
++	blue_gain = DIV_ROUND_CLOSEST(gain * ov5693->ctrls.blue_balance->val,
++				      OV5693_COLOR_BALANCE_UNITY);
+ 
+-	cci_write(ov5693->regmap, OV5693_MWB_RED_GAIN_REG, gain, &ret);
++	cci_write(ov5693->regmap, OV5693_MWB_RED_GAIN_REG,
++		  min(red_gain, (u32)OV5693_MWB_GAIN_MAX), &ret);
+ 	cci_write(ov5693->regmap, OV5693_MWB_GREEN_GAIN_REG, gain, &ret);
+-	cci_write(ov5693->regmap, OV5693_MWB_BLUE_GAIN_REG, gain, &ret);
++	cci_write(ov5693->regmap, OV5693_MWB_BLUE_GAIN_REG,
++		  min(blue_gain, (u32)OV5693_MWB_GAIN_MAX), &ret);
+ 
+ 	return ret;
+ }
+@@ -479,6 +915,24 @@ static int ov5693_test_pattern_configure(struct ov5693_device *ov5693, u32 idx)
+ 	return ret;
+ }
+ 
++/* Keep an untouched default exposure at the current frame limit.
++ * Format probes may temporarily shrink the range to just a few lines;
++ * leaving that clipped value as the new default makes later frames dark.
++ * A manually selected exposure remains unchanged if it still fits.
++ */
++static void ov5693_update_exposure_range(struct ov5693_device *ov5693,
++					 int exposure_max)
++{
++	struct v4l2_ctrl *exposure = ov5693->ctrls.exposure;
++	bool follow_default = exposure->val == exposure->default_value;
++
++	__v4l2_ctrl_modify_range(exposure, exposure->minimum, exposure_max,
++				 exposure->step, exposure_max);
++
++	if (follow_default && exposure->val != exposure_max)
++		__v4l2_ctrl_s_ctrl(exposure, exposure_max);
++}
++
+ static int ov5693_s_ctrl(struct v4l2_ctrl *ctrl)
+ {
+ 	struct ov5693_device *ov5693 =
+@@ -491,15 +945,14 @@ static int ov5693_s_ctrl(struct v4l2_ctrl *ctrl)
+ 
+ 		exposure_max = ov5693->mode.format.height + ctrl->val -
+ 			       OV5693_INTEGRATION_TIME_MARGIN;
+-		__v4l2_ctrl_modify_range(ov5693->ctrls.exposure,
+-					 ov5693->ctrls.exposure->minimum,
+-					 exposure_max,
+-					 ov5693->ctrls.exposure->step,
+-					 min(ov5693->ctrls.exposure->val,
+-					     exposure_max));
++		ov5693_update_exposure_range(ov5693, exposure_max);
+ 	}
+ 
+ 	/* Only apply changes to the controls if the device is powered up */
++	/* Cache controls until an unknown hardware state is reinitialized. */
++	if (ov5693->needs_reinit)
++		return 0;
++
+ 	if (!pm_runtime_get_if_in_use(ov5693->dev))
+ 		return 0;
+ 
+@@ -511,7 +964,9 @@ static int ov5693_s_ctrl(struct v4l2_ctrl *ctrl)
+ 		ret = ov5693_analog_gain_configure(ov5693, ctrl->val);
+ 		break;
+ 	case V4L2_CID_DIGITAL_GAIN:
+-		ret = ov5693_digital_gain_configure(ov5693, ctrl->val);
++	case V4L2_CID_RED_BALANCE:
++	case V4L2_CID_BLUE_BALANCE:
++		ret = ov5693_color_gain_configure(ov5693);
+ 		break;
+ 	case V4L2_CID_HFLIP:
+ 		ret = ov5693_flip_horz_configure(ov5693, !!ctrl->val);
+@@ -705,9 +1160,21 @@ static int ov5693_sensor_powerup(struct ov5693_device *ov5693)
+ 	}
+ 
+ 	gpiod_set_value_cansleep(ov5693->powerdown, 0);
++
++	/*
++	 * On Mi Pad 2 the Android MiCAM driver releases the PWDNB GPIO
++	 * with DOVDD and waits before releasing XSHUTDN (reset).
++	 */
++	if (ov5693->mipad2)
++		usleep_range(10000, 11000);
++
+ 	gpiod_set_value_cansleep(ov5693->reset, 0);
+ 
+-	usleep_range(5000, 7500);
++	/* The factory MiCAM driver waits 30 ms before the first CCI access. */
++	if (ov5693->mipad2)
++		usleep_range(30000, 31000);
++	else
++		usleep_range(5000, 7500);
+ 
+ 	return 0;
+ 
+@@ -744,6 +1211,7 @@ static int __maybe_unused ov5693_sensor_resume(struct device *dev)
+ 		goto err_power;
+ 	}
+ 
++	ov5693->needs_reinit = false;
+ 	goto out_unlock;
+ 
+ err_power:
+@@ -759,6 +1227,11 @@ static int ov5693_detect(struct ov5693_device *ov5693)
+ 	u64 id;
+ 
+ 	ret = cci_read(ov5693->regmap, OV5693_REG_CHIP_ID, &id, NULL);
++	if (ov5693->mipad2 && ret == -EREMOTEIO) {
++		/* Retry one transient CCI failure without toggling the rails. */
++		usleep_range(10000, 11000);
++		ret = cci_read(ov5693->regmap, OV5693_REG_CHIP_ID, &id, NULL);
++	}
+ 	if (ret)
+ 		return ret;
+ 
+@@ -771,7 +1244,30 @@ static int ov5693_detect(struct ov5693_device *ov5693)
+ 
+ /* V4L2 Framework callbacks */
+ 
+-static unsigned int __ov5693_calc_vts(u32 height)
++static unsigned int ov5693_min_vblank_for_mode(struct ov5693_device *ov5693,
++					     bool binned)
++{
++	if (!ov5693->mipad2)
++		return OV5693_TIMING_MIN_VTS;
++
++	/*
++	 * Mi Pad 2 guard bands, not exact silicon limits. Live crop/timing
++	 * tests expose no-frame boundaries below these values. Allow fast
++	 * intervals above this floor; do not impose a global FPS ceiling.
++	 */
++	if (binned)
++		return OV5693_MIPAD2_VBLANK_BINNED;
++
++	return OV5693_MIPAD2_VBLANK_UNBINNED;
++}
++
++static unsigned int ov5693_min_vblank(struct ov5693_device *ov5693)
++{
++	return ov5693_min_vblank_for_mode(ov5693, ov5693->mode.binning_x &&
++						ov5693->mode.binning_y);
++}
++
++static unsigned int __ov5693_calc_vts(struct ov5693_device *ov5693, u32 height)
+ {
+ 	/*
+ 	 * We need to set a sensible default VTS for whatever format height we
+@@ -779,11 +1275,22 @@ static unsigned int __ov5693_calc_vts(u32 height)
+ 	 * an even multiple of 30fps.
+ 	 */
+ 
+-	unsigned int tgt_fps;
++	unsigned int tgt_fps, vts, min_vts;
+ 
+-	tgt_fps = rounddown(OV5693_PIXEL_RATE / OV5693_FIXED_PPL / height, 30);
++	/* Android's tested 30fps baseline; faster modes remain selectable. */
++	if (ov5693->mipad2)
++		tgt_fps = OV5693_MIPAD2_DEFAULT_FPS;
++	else
++		tgt_fps = rounddown(ov5693->pixel_rate / OV5693_FIXED_PPL / height,
++				    30);
++	tgt_fps = max(tgt_fps, 30U);
++	vts = ALIGN_DOWN(ov5693->pixel_rate / OV5693_FIXED_PPL / tgt_fps, 2);
+ 
+-	return ALIGN_DOWN(OV5693_PIXEL_RATE / OV5693_FIXED_PPL / tgt_fps, 2);
++	/* Tiny crops must still have valid VBLANK and exposure defaults. */
++	min_vts = max_t(u32, height + ov5693_min_vblank(ov5693),
++			OV5693_INTEGRATION_TIME_MARGIN + OV5693_EXPOSURE_MIN);
++
++	return max(vts, ALIGN(min_vts, 2));
+ }
+ 
+ static struct v4l2_mbus_framefmt *
+@@ -822,7 +1329,16 @@ static int ov5693_get_fmt(struct v4l2_subdev *sd,
+ {
+ 	struct ov5693_device *ov5693 = to_ov5693_sensor(sd);
+ 
+-	format->format = ov5693->mode.format;
++	if (format->pad ||
++	    (format->which != V4L2_SUBDEV_FORMAT_ACTIVE &&
++	     format->which != V4L2_SUBDEV_FORMAT_TRY) ||
++	    (format->which == V4L2_SUBDEV_FORMAT_TRY && !state))
++		return -EINVAL;
++
++	mutex_lock(&ov5693->lock);
++	format->format = *__ov5693_get_pad_format(ov5693, state,
++					       format->pad, format->which);
++	mutex_unlock(&ov5693->lock);
+ 
+ 	return 0;
+ }
+@@ -840,16 +1356,28 @@ static int ov5693_set_fmt(struct v4l2_subdev *sd,
+ 	unsigned int hblank;
+ 	int exposure_max;
+ 
++	if (format->pad ||
++	    (format->which != V4L2_SUBDEV_FORMAT_ACTIVE &&
++	     format->which != V4L2_SUBDEV_FORMAT_TRY) ||
++	    (format->which == V4L2_SUBDEV_FORMAT_TRY && !state))
++		return -EINVAL;
++
++	mutex_lock(&ov5693->lock);
++	if (format->which == V4L2_SUBDEV_FORMAT_ACTIVE && ov5693->streaming) {
++		mutex_unlock(&ov5693->lock);
++		return -EBUSY;
++	}
++
+ 	crop = __ov5693_get_pad_crop(ov5693, state, format->pad, format->which);
+ 
+ 	/*
+ 	 * Align to two to simplify the binning calculations below, and clamp
+ 	 * the requested format at the crop rectangle
+ 	 */
+-	width = clamp_t(unsigned int, ALIGN(format->format.width, 2),
+-			OV5693_MIN_CROP_WIDTH, crop->width);
+-	height = clamp_t(unsigned int, ALIGN(format->format.height, 2),
+-			 OV5693_MIN_CROP_HEIGHT, crop->height);
++	width = ALIGN(clamp_t(unsigned int, format->format.width,
++			      OV5693_MIN_CROP_WIDTH, crop->width), 2);
++	height = ALIGN(clamp_t(unsigned int, format->format.height,
++			       OV5693_MIN_CROP_HEIGHT, crop->height), 2);
+ 
+ 	/*
+ 	 * We can only support setting either the dimensions of the crop rect
+@@ -870,19 +1398,17 @@ static int ov5693_set_fmt(struct v4l2_subdev *sd,
+ 	format->format = *fmt;
+ 
+ 	if (format->which == V4L2_SUBDEV_FORMAT_TRY)
+-		return 0;
+-
+-	mutex_lock(&ov5693->lock);
++		goto out_unlock;
+ 
+ 	ov5693->mode.binning_x = hratio > 1;
+ 	ov5693->mode.inc_x_odd = hratio > 1 ? 3 : 1;
+ 	ov5693->mode.binning_y = vratio > 1;
+ 	ov5693->mode.inc_y_odd = vratio > 1 ? 3 : 1;
+ 
+-	ov5693->mode.vts = __ov5693_calc_vts(fmt->height);
++	ov5693->mode.vts = __ov5693_calc_vts(ov5693, fmt->height);
+ 
+ 	__v4l2_ctrl_modify_range(ov5693->ctrls.vblank,
+-				 OV5693_TIMING_MIN_VTS,
++				 ov5693_min_vblank(ov5693),
+ 				 OV5693_TIMING_MAX_VTS - fmt->height,
+ 				 1, ov5693->mode.vts - fmt->height);
+ 	__v4l2_ctrl_s_ctrl(ov5693->ctrls.vblank,
+@@ -893,12 +1419,9 @@ static int ov5693_set_fmt(struct v4l2_subdev *sd,
+ 				 hblank);
+ 
+ 	exposure_max = ov5693->mode.vts - OV5693_INTEGRATION_TIME_MARGIN;
+-	__v4l2_ctrl_modify_range(ov5693->ctrls.exposure,
+-				 ov5693->ctrls.exposure->minimum, exposure_max,
+-				 ov5693->ctrls.exposure->step,
+-				 min(ov5693->ctrls.exposure->val,
+-				     exposure_max));
++	ov5693_update_exposure_range(ov5693, exposure_max);
+ 
++out_unlock:
+ 	mutex_unlock(&ov5693->lock);
+ 	return 0;
+ }
+@@ -910,6 +1433,12 @@ static int ov5693_get_selection(struct v4l2_subdev *sd,
+ {
+ 	struct ov5693_device *ov5693 = to_ov5693_sensor(sd);
+ 
++	if (sel->pad ||
++	    (sel->which != V4L2_SUBDEV_FORMAT_ACTIVE &&
++	     sel->which != V4L2_SUBDEV_FORMAT_TRY) ||
++	    (sel->which == V4L2_SUBDEV_FORMAT_TRY && !state))
++		return -EINVAL;
++
+ 	switch (sel->target) {
+ 	case V4L2_SEL_TGT_CROP:
+ 		mutex_lock(&ov5693->lock);
+@@ -947,22 +1476,34 @@ static int ov5693_set_selection(struct v4l2_subdev *sd,
+ 	struct v4l2_rect *__crop;
+ 	struct v4l2_rect rect;
+ 
+-	if (sel->target != V4L2_SEL_TGT_CROP)
++	if (sel->target != V4L2_SEL_TGT_CROP || sel->pad ||
++	    (sel->which != V4L2_SUBDEV_FORMAT_ACTIVE &&
++	     sel->which != V4L2_SUBDEV_FORMAT_TRY) ||
++	    (sel->which == V4L2_SUBDEV_FORMAT_TRY && !state))
+ 		return -EINVAL;
+ 
++	mutex_lock(&ov5693->lock);
++	if (sel->which == V4L2_SUBDEV_FORMAT_ACTIVE && ov5693->streaming) {
++		mutex_unlock(&ov5693->lock);
++		return -EBUSY;
++	}
++
+ 	/*
+ 	 * Clamp the boundaries of the crop rectangle to the size of the sensor
+ 	 * pixel array. Align to multiples of 2 to ensure Bayer pattern isn't
+ 	 * disrupted.
+ 	 */
+-	rect.left = clamp(ALIGN(sel->r.left, 2), OV5693_NATIVE_START_LEFT,
+-			  OV5693_NATIVE_WIDTH);
+-	rect.top = clamp(ALIGN(sel->r.top, 2), OV5693_NATIVE_START_TOP,
+-			 OV5693_NATIVE_HEIGHT);
+-	rect.width = clamp_t(unsigned int, ALIGN(sel->r.width, 2),
++	/* Bound before ALIGN, and leave room for a non-empty rectangle. */
++	rect.left = ALIGN(clamp(sel->r.left, OV5693_NATIVE_START_LEFT,
++				OV5693_NATIVE_WIDTH - OV5693_MIN_CROP_WIDTH), 2);
++	rect.top = ALIGN(clamp(sel->r.top, OV5693_NATIVE_START_TOP,
++			       OV5693_NATIVE_HEIGHT - OV5693_MIN_CROP_HEIGHT), 2);
++	rect.width = clamp_t(unsigned int, sel->r.width,
+ 			     OV5693_MIN_CROP_WIDTH, OV5693_NATIVE_WIDTH);
+-	rect.height = clamp_t(unsigned int, ALIGN(sel->r.height, 2),
++	rect.height = clamp_t(unsigned int, sel->r.height,
+ 			      OV5693_MIN_CROP_HEIGHT, OV5693_NATIVE_HEIGHT);
++	rect.width = ALIGN(rect.width, 2);
++	rect.height = ALIGN(rect.height, 2);
+ 
+ 	/* Make sure the crop rectangle isn't outside the bounds of the array */
+ 	rect.width = min_t(unsigned int, rect.width,
+@@ -986,13 +1527,14 @@ static int ov5693_set_selection(struct v4l2_subdev *sd,
+ 	*__crop = rect;
+ 	sel->r = rect;
+ 
++	mutex_unlock(&ov5693->lock);
+ 	return 0;
+ }
+ 
+ static int ov5693_s_stream(struct v4l2_subdev *sd, int enable)
+ {
+ 	struct ov5693_device *ov5693 = to_ov5693_sensor(sd);
+-	int ret;
++	int ret, recovery;
+ 
+ 	if (enable) {
+ 		ret = pm_runtime_resume_and_get(ov5693->dev);
+@@ -1000,53 +1542,163 @@ static int ov5693_s_stream(struct v4l2_subdev *sd, int enable)
+ 			return ret;
+ 
+ 		mutex_lock(&ov5693->lock);
+-		ret = __v4l2_ctrl_handler_setup(&ov5693->ctrls.handler);
+-		if (ret) {
+-			mutex_unlock(&ov5693->lock);
+-			goto err_power_down;
++		/* Another PM user may have kept the sensor in an unknown state. */
++		if (ov5693->needs_reinit) {
++			ret = ov5693_sensor_init(ov5693);
++			if (!ret)
++				ov5693->needs_reinit = false;
++		} else {
++			ret = ov5693_mode_configure(ov5693);
+ 		}
++		if (!ret)
++			ret = __v4l2_ctrl_handler_setup(&ov5693->ctrls.handler);
++		if (ret)
++			goto err_standby;
+ 
+ 		ret = ov5693_enable_streaming(ov5693, true);
++		if (ret)
++			goto err_standby;
++
++		ov5693->streaming = true;
+ 		mutex_unlock(&ov5693->lock);
+-	} else {
+-		mutex_lock(&ov5693->lock);
+-		ret = ov5693_enable_streaming(ov5693, false);
++		return 0;
++	}
++
++	mutex_lock(&ov5693->lock);
++	if (!ov5693->streaming) {
+ 		mutex_unlock(&ov5693->lock);
++		return 0;
+ 	}
+-	if (ret)
+-		goto err_power_down;
++	ret = ov5693_enable_streaming(ov5693, false);
++	ov5693->streaming = false;
++	ov5693->needs_reinit = !!ret;
++	mutex_unlock(&ov5693->lock);
+ 
+-	if (!enable)
++	/* The s_stream wrapper completes stop even on error: release our ref. */
++	if (ret) {
++		dev_warn(ov5693->dev, "stop failed: %d; requesting powerdown\n", ret);
++		/* Runtime resume takes lock, so synchronous PM must run unlocked. */
++		ret = pm_runtime_put_sync_suspend(ov5693->dev);
++		if (ret && ret != -EBUSY)
++			dev_warn(ov5693->dev, "stop powerdown failed: %d\n", ret);
++	} else {
+ 		pm_runtime_put(ov5693->dev);
+-
++	}
+ 	return 0;
+-err_power_down:
+-	pm_runtime_put_noidle(ov5693->dev);
++
++err_standby:
++	/* A failed I2C write may still have reached the sensor. */
++	ov5693->needs_reinit = true;
++	recovery = ov5693_enable_streaming(ov5693, false);
++	mutex_unlock(&ov5693->lock);
++
++	if (recovery) {
++		dev_warn(ov5693->dev, "start recovery failed: %d; requesting powerdown\n",
++			 recovery);
++		recovery = pm_runtime_put_sync_suspend(ov5693->dev);
++		if (recovery < 0 && recovery != -EBUSY)
++			dev_warn(ov5693->dev, "start powerdown failed: %d\n", recovery);
++	} else {
++		pm_runtime_put(ov5693->dev);
++	}
++
+ 	return ret;
+ }
+ 
++static int ov5693_get_frame_interval_range(struct v4l2_subdev *sd,
++					   struct v4l2_subdev_state *state,
++					   u32 pad, u32 stream,
++					   struct v4l2_frmival_stepwise *range)
++{
++	struct ov5693_device *ov5693 = to_ov5693_sensor(sd);
++	const struct v4l2_mbus_framefmt *fmt;
++	const struct v4l2_rect *crop;
++	unsigned int min_vts;
++	bool binned;
++
++	if (!state || pad || stream)
++		return -EINVAL;
++
++	fmt = v4l2_subdev_state_get_format(state, pad);
++	crop = v4l2_subdev_state_get_crop(state, pad);
++	if (!fmt->width || !fmt->height)
++		return -EINVAL;
++
++	/* TRY stores the result of the independent horizontal/vertical binning. */
++	binned = fmt->width < crop->width && fmt->height < crop->height;
++	min_vts = fmt->height + ov5693_min_vblank_for_mode(ov5693, binned);
++
++	range->min = (struct v4l2_fract) {
++		.numerator = OV5693_FIXED_PPL * min_vts,
++		.denominator = ov5693->pixel_rate,
++	};
++	range->max = (struct v4l2_fract) {
++		.numerator = OV5693_FIXED_PPL * OV5693_TIMING_MAX_VTS,
++		.denominator = ov5693->pixel_rate,
++	};
++	range->step = (struct v4l2_fract) {
++		.numerator = OV5693_FIXED_PPL,
++		.denominator = ov5693->pixel_rate,
++	};
++
++	return 0;
++}
++
+ static int ov5693_get_frame_interval(struct v4l2_subdev *sd,
+ 				     struct v4l2_subdev_state *sd_state,
+ 				     struct v4l2_subdev_frame_interval *interval)
+ {
+ 	struct ov5693_device *ov5693 = to_ov5693_sensor(sd);
+-	unsigned int framesize = OV5693_FIXED_PPL * (ov5693->mode.format.height +
+-				 ov5693->ctrls.vblank->val);
+-	unsigned int fps = DIV_ROUND_CLOSEST(OV5693_PIXEL_RATE, framesize);
++	unsigned int frame_size;
++	unsigned int divisor;
+ 
+-	/*
+-	 * FIXME: Implement support for V4L2_SUBDEV_FORMAT_TRY, using the V4L2
+-	 * subdev active state API.
+-	 */
+-	if (interval->which != V4L2_SUBDEV_FORMAT_ACTIVE)
++	if (interval->which != V4L2_SUBDEV_FORMAT_ACTIVE || interval->pad)
+ 		return -EINVAL;
+ 
+-	interval->interval.numerator = 1;
+-	interval->interval.denominator = fps;
++	mutex_lock(&ov5693->lock);
++	frame_size = OV5693_FIXED_PPL *
++		(ov5693->mode.format.height + ov5693->ctrls.vblank->val);
++	divisor = gcd(frame_size, ov5693->pixel_rate);
++	interval->interval.numerator = frame_size / divisor;
++	interval->interval.denominator = ov5693->pixel_rate / divisor;
++	mutex_unlock(&ov5693->lock);
+ 
+ 	return 0;
+ }
+ 
++static int ov5693_set_frame_interval(struct v4l2_subdev *sd,
++				     struct v4l2_subdev_state *sd_state,
++				     struct v4l2_subdev_frame_interval *interval)
++{
++	struct ov5693_device *ov5693 = to_ov5693_sensor(sd);
++	struct v4l2_ctrl *vblank = ov5693->ctrls.vblank;
++	u64 numerator, denominator, lines;
++	unsigned int height;
++	int ret;
++
++	if (interval->which != V4L2_SUBDEV_FORMAT_ACTIVE || interval->pad)
++		return -EINVAL;
++
++	mutex_lock(&ov5693->lock);
++	height = ov5693->mode.format.height;
++	if (!interval->interval.numerator || !interval->interval.denominator) {
++		lines = height + vblank->default_value;
++	} else {
++		numerator = (u64)ov5693->pixel_rate * interval->interval.numerator;
++		denominator = (u64)OV5693_FIXED_PPL * interval->interval.denominator;
++		lines = div64_u64(numerator + denominator / 2, denominator);
++		lines = clamp_t(u64, lines, height + vblank->minimum,
++				height + vblank->maximum);
++	}
++
++	ret = __v4l2_ctrl_s_ctrl(vblank, lines - height);
++	mutex_unlock(&ov5693->lock);
++	if (ret)
++		return ret;
++
++	return ov5693_get_frame_interval(sd, sd_state, interval);
++}
++
+ static int ov5693_enum_mbus_code(struct v4l2_subdev *sd,
+ 				 struct v4l2_subdev_state *state,
+ 				 struct v4l2_subdev_mbus_code_enum *code)
+@@ -1066,17 +1718,25 @@ static int ov5693_enum_frame_size(struct v4l2_subdev *sd,
+ 	struct ov5693_device *ov5693 = to_ov5693_sensor(sd);
+ 	struct v4l2_rect *__crop;
+ 
+-	if (fse->index > 1 || fse->code != MEDIA_BUS_FMT_SBGGR10_1X10)
++	if (fse->index > 1 || fse->code != MEDIA_BUS_FMT_SBGGR10_1X10 ||
++	    fse->pad ||
++	    (fse->which != V4L2_SUBDEV_FORMAT_ACTIVE &&
++	     fse->which != V4L2_SUBDEV_FORMAT_TRY) ||
++	    (fse->which == V4L2_SUBDEV_FORMAT_TRY && !state))
+ 		return -EINVAL;
+ 
++	mutex_lock(&ov5693->lock);
+ 	__crop = __ov5693_get_pad_crop(ov5693, state, fse->pad, fse->which);
+-	if (!__crop)
++	if (!__crop) {
++		mutex_unlock(&ov5693->lock);
+ 		return -EINVAL;
++	}
+ 
+ 	fse->min_width = __crop->width / (fse->index + 1);
+ 	fse->min_height = __crop->height / (fse->index + 1);
+ 	fse->max_width = fse->min_width;
+ 	fse->max_height = fse->min_height;
++	mutex_unlock(&ov5693->lock);
+ 
+ 	return 0;
+ }
+@@ -1093,6 +1753,26 @@ static const struct v4l2_subdev_pad_ops ov5693_pad_ops = {
+ 	.get_selection = ov5693_get_selection,
+ 	.set_selection = ov5693_set_selection,
+ 	.get_frame_interval = ov5693_get_frame_interval,
++	.get_frame_interval_range = ov5693_get_frame_interval_range,
++	.set_frame_interval = ov5693_set_frame_interval,
++};
++
++/* Legacy ACTIVE state stays private; each TRY state starts from a snapshot. */
++static int ov5693_init_state(struct v4l2_subdev *sd,
++			     struct v4l2_subdev_state *state)
++{
++	struct ov5693_device *ov5693 = to_ov5693_sensor(sd);
++
++	mutex_lock(&ov5693->lock);
++	*v4l2_subdev_state_get_crop(state, 0) = ov5693->mode.crop;
++	*v4l2_subdev_state_get_format(state, 0) = ov5693->mode.format;
++	mutex_unlock(&ov5693->lock);
++
++	return 0;
++}
++
++static const struct v4l2_subdev_internal_ops ov5693_internal_ops = {
++	.init_state = ov5693_init_state,
+ };
+ 
+ static const struct v4l2_subdev_ops ov5693_ops = {
+@@ -1112,7 +1792,7 @@ static int ov5693_init_controls(struct ov5693_device *ov5693)
+ 	int hblank;
+ 	int ret;
+ 
+-	ret = v4l2_ctrl_handler_init(&ctrls->handler, 12);
++	ret = v4l2_ctrl_handler_init(&ctrls->handler, 14);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -1126,8 +1806,8 @@ static int ov5693_init_controls(struct ov5693_device *ov5693)
+ 	/* pixel rate */
+ 	ctrls->pixel_rate = v4l2_ctrl_new_std(&ctrls->handler, NULL,
+ 					      V4L2_CID_PIXEL_RATE, 0,
+-					      OV5693_PIXEL_RATE, 1,
+-					      OV5693_PIXEL_RATE);
++					      ov5693->pixel_rate, 1,
++					      ov5693->pixel_rate);
+ 
+ 	/* Exposure */
+ 	exposure_max = ov5693->mode.vts - OV5693_INTEGRATION_TIME_MARGIN;
+@@ -1151,6 +1831,17 @@ static int ov5693_init_controls(struct ov5693_device *ov5693)
+ 						OV5693_DIGITAL_GAIN_STEP,
+ 						OV5693_DIGITAL_GAIN_DEF);
+ 
++	ctrls->red_balance = v4l2_ctrl_new_std(&ctrls->handler, ops,
++					      V4L2_CID_RED_BALANCE,
++					      OV5693_COLOR_BALANCE_MIN,
++					      OV5693_COLOR_BALANCE_MAX, 1,
++					      OV5693_RED_BALANCE_DEF);
++	ctrls->blue_balance = v4l2_ctrl_new_std(&ctrls->handler, ops,
++					       V4L2_CID_BLUE_BALANCE,
++					       OV5693_COLOR_BALANCE_MIN,
++					       OV5693_COLOR_BALANCE_MAX, 1,
++					       OV5693_BLUE_BALANCE_DEF);
++
+ 	/* Flip */
+ 	ctrls->hflip = v4l2_ctrl_new_std(&ctrls->handler, ops,
+ 					 V4L2_CID_HFLIP, 0, 1, 1, 0);
+@@ -1170,7 +1861,7 @@ static int ov5693_init_controls(struct ov5693_device *ov5693)
+ 	vblank_def = ov5693->mode.vts - ov5693->mode.format.height;
+ 	ctrls->vblank = v4l2_ctrl_new_std(&ctrls->handler, ops,
+ 					  V4L2_CID_VBLANK,
+-					  OV5693_TIMING_MIN_VTS,
++					  ov5693_min_vblank(ov5693),
+ 					  vblank_max, 1, vblank_def);
+ 
+ 	ctrls->test_pattern = v4l2_ctrl_new_std_menu_items(
+@@ -1304,6 +1995,17 @@ static int ov5693_probe(struct i2c_client *client)
+ 
+ 	ov5693->dev = &client->dev;
+ 
++	/*
++	 * Mi Pad 2 Android modes use a 160 MHz timing pixel clock. PLL3
++	 * timing registers are unchanged here; the 419.2 MHz MIPI link
++	 * belongs to the separate PLL1 transport path. Deriving frame
++	 * periods from transport bandwidth overstates cadence by 4.8%.
++	 * Keep other boards' historical rate and all PLL/link settings.
++	 */
++	ov5693->mipad2 = ov5693_has_mipad2_otp(ov5693);
++	ov5693->pixel_rate = ov5693->mipad2 ?
++		OV5693_MIPAD2_PIXEL_RATE : OV5693_PIXEL_RATE;
++
+ 	ov5693->regmap = devm_cci_regmap_init_i2c(client, 16);
+ 	if (IS_ERR(ov5693->regmap))
+ 		return PTR_ERR(ov5693->regmap);
+@@ -1315,6 +2017,7 @@ static int ov5693_probe(struct i2c_client *client)
+ 	mutex_init(&ov5693->lock);
+ 
+ 	v4l2_i2c_subdev_init(&ov5693->sd, client, &ov5693_ops);
++	ov5693->sd.internal_ops = &ov5693_internal_ops;
+ 
+ 	ov5693->xvclk = devm_v4l2_sensor_clk_get(&client->dev, "xvclk");
+ 	if (IS_ERR(ov5693->xvclk))
+@@ -1336,13 +2039,14 @@ static int ov5693_probe(struct i2c_client *client)
+ 		return dev_err_probe(&client->dev, ret,
+ 				     "Error fetching regulators\n");
+ 
+-	ov5693->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
++	ov5693->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE |
++			    V4L2_SUBDEV_FL_HAS_EVENTS;
+ 	ov5693->pad.flags = MEDIA_PAD_FL_SOURCE;
+ 	ov5693->sd.entity.function = MEDIA_ENT_F_CAM_SENSOR;
+ 
+ 	ov5693->mode.crop = ov5693_default_crop;
+ 	ov5693->mode.format = ov5693_default_fmt;
+-	ov5693->mode.vts = __ov5693_calc_vts(ov5693->mode.format.height);
++	ov5693->mode.vts = __ov5693_calc_vts(ov5693, ov5693->mode.format.height);
+ 
+ 	ret = ov5693_init_controls(ov5693);
+ 	if (ret)
+@@ -1371,6 +2075,10 @@ static int ov5693_probe(struct i2c_client *client)
+ 	pm_runtime_get_noresume(&client->dev);
+ 	pm_runtime_enable(&client->dev);
+ 
++	ret = ov5693_register_mipad2_otp(ov5693);
++	if (ret)
++		goto err_pm_runtime;
++
+ 	ret = v4l2_async_register_subdev_sensor(&ov5693->sd);
+ 	if (ret) {
+ 		dev_err(&client->dev, "failed to register V4L2 subdev: %d",
+diff --git a/drivers/media/i2c/t4ka3.c b/drivers/media/i2c/t4ka3.c
+index a42ccb39848008ef23078a43689dac4525e11658..a11afa4c5bdac080707e879a318fefc6afa4a2a4 100644
+--- a/drivers/media/i2c/t4ka3.c
++++ b/drivers/media/i2c/t4ka3.c
+@@ -13,13 +13,19 @@
+ #include <linux/delay.h>
+ #include <linux/dev_printk.h>
+ #include <linux/device.h>
++#include <linux/dmi.h>
+ #include <linux/err.h>
+ #include <linux/errno.h>
+ #include <linux/gpio/consumer.h>
++#include <linux/gcd.h>
+ #include <linux/i2c.h>
++#include <linux/math64.h>
++#include <linux/mod_devicetable.h>
+ #include <linux/mutex.h>
++#include <linux/nvmem-provider.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/regmap.h>
++#include <linux/string.h>
+ #include <linux/types.h>
+ 
+ #include <media/media-entity.h>
+@@ -65,6 +71,29 @@
+ #define T4KA3_REG_PRODUCT_ID_LOW		CCI_REG8(0x0001)
+ #define T4KA3_PRODUCT_ID			0x1490
+ 
++#define T4KA3_MIPAD2_OTP_ADDR			0x58
++#define T4KA3_MIPAD2_OTP_SIZE			578
++#define T4KA3_MIPAD2_OTP_MODULE_END		15
++#define T4KA3_MIPAD2_OTP_AF_START		16
++#define T4KA3_MIPAD2_OTP_AF_END			31
++#define T4KA3_MIPAD2_OTP_LS1_START		32
++#define T4KA3_MIPAD2_OTP_LS1_END		303
++#define T4KA3_MIPAD2_OTP_LS2_START		304
++#define T4KA3_MIPAD2_OTP_LS2_END		577
++#define T4KA3_MIPAD2_OTP_LS1_AWB_START		0x125
++#define T4KA3_MIPAD2_OTP_LS2_AWB_START		0x235
++
++/* Xiaomi Android's 544-byte AtomISP calibration layout. */
++#define T4KA3_MIPAD2_OTP_CAL_SIZE		544
++#define T4KA3_MIPAD2_OTP_CAL_LS1_LSC_OFFSET	20
++#define T4KA3_MIPAD2_OTP_CAL_LS2_LSC_OFFSET	273
++#define T4KA3_MIPAD2_OTP_CAL_LS1_AWB_OFFSET	526
++#define T4KA3_MIPAD2_OTP_CAL_LS2_AWB_OFFSET	528
++#define T4KA3_MIPAD2_OTP_CAL_CRC_OFFSET		542
++#define T4KA3_MIPAD2_OTP_CAL_LSC_MAX_SIZE \
++	(T4KA3_MIPAD2_OTP_CAL_LS2_LSC_OFFSET - \
++	 T4KA3_MIPAD2_OTP_CAL_LS1_LSC_OFFSET)
++
+ #define T4KA3_REG_STREAM			CCI_REG8(0x0100)
+ #define T4KA3_REG_IMG_ORIENTATION		CCI_REG8(0x0101)
+ #define T4KA3_HFLIP_BIT				BIT(0)
+@@ -72,11 +101,18 @@
+ #define T4KA3_REG_PARAM_HOLD			CCI_REG8(0x0104)
+ #define T4KA3_REG_COARSE_INTEGRATION_TIME	CCI_REG16(0x0202)
+ #define T4KA3_COARSE_INTEGRATION_TIME_MARGIN	6
++#define T4KA3_COARSE_INTEGRATION_TIME_MIN	1
+ #define T4KA3_REG_DIGGAIN_GREEN_R		CCI_REG16(0x020e)
+ #define T4KA3_REG_DIGGAIN_RED			CCI_REG16(0x0210)
+ #define T4KA3_REG_DIGGAIN_BLUE			CCI_REG16(0x0212)
+ #define T4KA3_REG_DIGGAIN_GREEN_B		CCI_REG16(0x0214)
+ #define T4KA3_REG_GLOBAL_GAIN			CCI_REG16(0x0234)
++#define T4KA3_DIGITAL_GAIN_UNITY		0x0100
++#define T4KA3_COLOR_BALANCE_MIN			256
++#define T4KA3_COLOR_BALANCE_MAX			4095
++#define T4KA3_COLOR_BALANCE_UNITY		1024
++#define T4KA3_RED_BALANCE_DEF			1585
++#define T4KA3_BLUE_BALANCE_DEF			1570
+ #define T4KA3_MIN_GLOBAL_GAIN_SUPPORTED		0x0080
+ #define T4KA3_MAX_GLOBAL_GAIN_SUPPORTED		0x07ff
+ #define T4KA3_REG_FRAME_LENGTH_LINES		CCI_REG16(0x0340) /* aka VTS */
+@@ -123,6 +159,8 @@ struct t4ka3_ctrls {
+ 	struct v4l2_ctrl *hblank;
+ 	struct v4l2_ctrl *exposure;
+ 	struct v4l2_ctrl *gain;
++	struct v4l2_ctrl *red_balance;
++	struct v4l2_ctrl *blue_balance;
+ 	struct v4l2_ctrl *test_pattern;
+ 	struct v4l2_ctrl *link_freq;
+ 	struct v4l2_ctrl *pixel_rate;
+@@ -146,11 +184,320 @@ struct t4ka3_data {
+ 	struct gpio_desc *reset_gpio;
+ 	int streaming;
+ 
++	/* Mi Pad 2 rear-module factory calibration cache. */
++	struct nvmem_device *otp_nvmem;
++	struct nvmem_device *otp_cal_nvmem;
++	u8 otp_data[T4KA3_MIPAD2_OTP_SIZE];
++	u8 otp_cal_data[T4KA3_MIPAD2_OTP_CAL_SIZE];
++	int otp_cal_error;
++	bool otp_cached;
++	/* A group-hold write may have reached the sensor even on an I/O error. */
++	bool group_hold_pending;
++
+ 	/* MIPI lane info */
+ 	u32 link_freq_index;
+ 	u8 mipi_lanes;
+ };
+ 
++static bool t4ka3_has_mipad2_otp(struct t4ka3_data *sensor)
++{
++	return dmi_match(DMI_SYS_VENDOR, "Xiaomi Inc") &&
++	       dmi_match(DMI_PRODUCT_NAME, "Mipad2") &&
++	       ACPI_COMPANION(sensor->dev);
++}
++
++static u8 t4ka3_mipad2_otp_checksum(const u8 *data, size_t len)
++{
++	u32 sum = 0;
++	size_t i;
++
++	for (i = 0; i < len; i++)
++		sum += data[i];
++
++	return sum % 255;
++}
++
++static int t4ka3_mipad2_validate_otp(struct t4ka3_data *sensor)
++{
++	const u8 *data = sensor->otp_data;
++
++	if (data[0] != 0x01 ||
++	    t4ka3_mipad2_otp_checksum(&data[1], 14) !=
++		data[T4KA3_MIPAD2_OTP_MODULE_END])
++		return -EBADMSG;
++
++	if (data[T4KA3_MIPAD2_OTP_AF_START] != 0x01 ||
++	    t4ka3_mipad2_otp_checksum(&data[T4KA3_MIPAD2_OTP_AF_START + 1], 14) !=
++		data[T4KA3_MIPAD2_OTP_AF_END])
++		return -EBADMSG;
++
++	if (data[T4KA3_MIPAD2_OTP_LS1_START] != 0x01 ||
++	    t4ka3_mipad2_otp_checksum(&data[T4KA3_MIPAD2_OTP_LS1_START + 1], 270) !=
++		data[T4KA3_MIPAD2_OTP_LS1_END])
++		return -EBADMSG;
++
++	if (data[T4KA3_MIPAD2_OTP_LS2_START] != 0x01 ||
++	    t4ka3_mipad2_otp_checksum(&data[T4KA3_MIPAD2_OTP_LS2_START + 1], 272) !=
++		data[T4KA3_MIPAD2_OTP_LS2_END])
++		return -EBADMSG;
++
++	return 0;
++}
++
++static u16 t4ka3_mipad2_otp_crc16(const u8 *data, size_t len)
++{
++	u16 crc = 0;
++	size_t i;
++	int bit;
++
++	for (i = 0; i < len; i++) {
++		crc ^= data[i];
++		for (bit = 0; bit < 8; bit++)
++			crc = (crc >> 1) ^ ((crc & 1) ? 0xa001 : 0);
++	}
++
++	return crc;
++}
++
++/*
++ * Mirror Xiaomi Android's DW9761 dw9761_otp_format() AtomISP calibration ABI.
++ * Keep the raw NVMEM provider available if an unknown LSC grid cannot fit
++ * this fixed-size layout.
++ */
++static int t4ka3_mipad2_parse_otp(struct t4ka3_data *sensor)
++{
++	const u8 *raw = sensor->otp_data;
++	u8 *cal = sensor->otp_cal_data;
++	u8 grid_x = raw[T4KA3_MIPAD2_OTP_LS1_START + 6];
++	u8 grid_y = raw[T4KA3_MIPAD2_OTP_LS1_START + 7];
++	size_t lsc_size = (size_t)grid_x * grid_y * 4 + 1;
++	u16 crc;
++
++	if (!grid_x || !grid_y ||
++	    lsc_size > T4KA3_MIPAD2_OTP_CAL_LSC_MAX_SIZE)
++		return -EOVERFLOW;
++
++	memset(cal, 0, T4KA3_MIPAD2_OTP_CAL_SIZE);
++	cal[0] = raw[T4KA3_MIPAD2_OTP_LS1_START + 1];
++	cal[1] = raw[T4KA3_MIPAD2_OTP_LS1_START + 2];
++	cal[2] = 1;
++	cal[3] = raw[T4KA3_MIPAD2_OTP_AF_START + 1];
++	cal[4] = raw[T4KA3_MIPAD2_OTP_AF_START + 2];
++	cal[5] = raw[T4KA3_MIPAD2_OTP_AF_START + 6];
++	cal[6] = raw[T4KA3_MIPAD2_OTP_AF_START + 5];
++	cal[7] = raw[T4KA3_MIPAD2_OTP_AF_START + 4];
++	cal[8] = raw[T4KA3_MIPAD2_OTP_AF_START + 3];
++	cal[9] = cal[7];
++	cal[10] = cal[8];
++	cal[11] = cal[5];
++	cal[12] = cal[6];
++
++	cal[13] = raw[T4KA3_MIPAD2_OTP_LS1_START + 3];
++	cal[14] = raw[T4KA3_MIPAD2_OTP_LS1_START + 4];
++	cal[15] = raw[T4KA3_MIPAD2_OTP_LS2_START + 4];
++	cal[16] = raw[T4KA3_MIPAD2_OTP_LS1_START + 5];
++	cal[17] = raw[T4KA3_MIPAD2_OTP_LS2_START + 5];
++	cal[18] = grid_x;
++	cal[19] = grid_y;
++	memcpy(&cal[T4KA3_MIPAD2_OTP_CAL_LS1_LSC_OFFSET],
++	       &raw[T4KA3_MIPAD2_OTP_LS1_START + 8], lsc_size);
++	memcpy(&cal[T4KA3_MIPAD2_OTP_CAL_LS2_LSC_OFFSET],
++	       &raw[T4KA3_MIPAD2_OTP_LS2_START + 8], lsc_size);
++
++	cal[T4KA3_MIPAD2_OTP_CAL_LS1_AWB_OFFSET] =
++		raw[T4KA3_MIPAD2_OTP_LS1_AWB_START];
++	cal[T4KA3_MIPAD2_OTP_CAL_LS1_AWB_OFFSET + 1] =
++		raw[T4KA3_MIPAD2_OTP_LS1_AWB_START + 1];
++	cal[T4KA3_MIPAD2_OTP_CAL_LS1_AWB_OFFSET + 4] =
++		raw[T4KA3_MIPAD2_OTP_LS1_AWB_START + 2];
++	cal[T4KA3_MIPAD2_OTP_CAL_LS1_AWB_OFFSET + 5] =
++		raw[T4KA3_MIPAD2_OTP_LS1_AWB_START + 3];
++	cal[T4KA3_MIPAD2_OTP_CAL_LS1_AWB_OFFSET + 8] =
++		raw[T4KA3_MIPAD2_OTP_LS1_AWB_START + 4];
++	cal[T4KA3_MIPAD2_OTP_CAL_LS1_AWB_OFFSET + 9] =
++		raw[T4KA3_MIPAD2_OTP_LS1_AWB_START + 5];
++	cal[T4KA3_MIPAD2_OTP_CAL_LS1_AWB_OFFSET + 12] =
++		raw[T4KA3_MIPAD2_OTP_LS1_AWB_START + 6];
++	cal[T4KA3_MIPAD2_OTP_CAL_LS1_AWB_OFFSET + 13] =
++		raw[T4KA3_MIPAD2_OTP_LS1_AWB_START + 7];
++
++	cal[T4KA3_MIPAD2_OTP_CAL_LS2_AWB_OFFSET] =
++		raw[T4KA3_MIPAD2_OTP_LS2_AWB_START];
++	cal[T4KA3_MIPAD2_OTP_CAL_LS2_AWB_OFFSET + 1] =
++		raw[T4KA3_MIPAD2_OTP_LS2_AWB_START + 1];
++	cal[T4KA3_MIPAD2_OTP_CAL_LS2_AWB_OFFSET + 4] =
++		raw[T4KA3_MIPAD2_OTP_LS2_AWB_START + 2];
++	cal[T4KA3_MIPAD2_OTP_CAL_LS2_AWB_OFFSET + 5] =
++		raw[T4KA3_MIPAD2_OTP_LS2_AWB_START + 3];
++	cal[T4KA3_MIPAD2_OTP_CAL_LS2_AWB_OFFSET + 8] =
++		raw[T4KA3_MIPAD2_OTP_LS2_AWB_START + 4];
++	cal[T4KA3_MIPAD2_OTP_CAL_LS2_AWB_OFFSET + 9] =
++		raw[T4KA3_MIPAD2_OTP_LS2_AWB_START + 5];
++	cal[T4KA3_MIPAD2_OTP_CAL_LS2_AWB_OFFSET + 12] =
++		raw[T4KA3_MIPAD2_OTP_LS2_AWB_START + 6];
++	cal[T4KA3_MIPAD2_OTP_CAL_LS2_AWB_OFFSET + 13] =
++		raw[T4KA3_MIPAD2_OTP_LS2_AWB_START + 7];
++
++	crc = t4ka3_mipad2_otp_crc16(cal,
++				     T4KA3_MIPAD2_OTP_CAL_CRC_OFFSET);
++	cal[T4KA3_MIPAD2_OTP_CAL_CRC_OFFSET] = crc & 0xff;
++	cal[T4KA3_MIPAD2_OTP_CAL_CRC_OFFSET + 1] = crc >> 8;
++
++	return 0;
++}
++
++static int t4ka3_mipad2_fetch_otp(struct t4ka3_data *sensor)
++{
++	struct i2c_client *client = to_i2c_client(sensor->dev);
++	u8 addr_buf[2] = { 0x00, 0x00 };
++	struct i2c_msg msgs[] = {
++		{
++			.addr = T4KA3_MIPAD2_OTP_ADDR,
++			.flags = 0,
++			.len = sizeof(addr_buf),
++			.buf = addr_buf,
++		}, {
++			.addr = T4KA3_MIPAD2_OTP_ADDR,
++			.flags = I2C_M_RD,
++			.len = T4KA3_MIPAD2_OTP_SIZE,
++			.buf = sensor->otp_data,
++		},
++	};
++	int ret;
++
++	if (sensor->otp_cached)
++		return 0;
++
++	ret = pm_runtime_resume_and_get(sensor->dev);
++	if (ret < 0)
++		return ret;
++
++	ret = i2c_transfer(client->adapter, msgs, ARRAY_SIZE(msgs));
++	pm_runtime_put(sensor->dev);
++	if (ret != ARRAY_SIZE(msgs))
++		return ret < 0 ? ret : -EIO;
++
++	ret = t4ka3_mipad2_validate_otp(sensor);
++	if (ret) {
++		dev_err(sensor->dev, "invalid Mi Pad 2 rear-camera OTP data\n");
++		return ret;
++	}
++
++	sensor->otp_cal_error = t4ka3_mipad2_parse_otp(sensor);
++	if (sensor->otp_cal_error)
++		dev_warn(sensor->dev,
++			 "cannot repack rear-camera OTP for AtomISP: %d\n",
++			 sensor->otp_cal_error);
++	else
++		dev_info(sensor->dev,
++			 "repacked rear-camera OTP for AtomISP (%ux%u, CRC16/IBM %02x%02x)\n",
++			 sensor->otp_cal_data[18], sensor->otp_cal_data[19],
++			 sensor->otp_cal_data[543], sensor->otp_cal_data[542]);
++
++	sensor->otp_cached = true;
++	dev_info(sensor->dev,
++		 "validated Mi Pad 2 rear-camera OTP (vendor %u, AF %u..%u)\n",
++		 sensor->otp_data[1],
++		 (sensor->otp_data[19] << 8) | sensor->otp_data[20],
++		 (sensor->otp_data[21] << 8) | sensor->otp_data[22]);
++
++	return 0;
++}
++
++static int t4ka3_mipad2_otp_read(void *context, unsigned int offset,
++				 void *val, size_t bytes)
++{
++	struct t4ka3_data *sensor = context;
++	int ret;
++
++	if (offset > T4KA3_MIPAD2_OTP_SIZE ||
++	    bytes > T4KA3_MIPAD2_OTP_SIZE - offset)
++		return -EINVAL;
++	if (!bytes)
++		return 0;
++
++	mutex_lock(&sensor->lock);
++	ret = t4ka3_mipad2_fetch_otp(sensor);
++	if (!ret)
++		memcpy(val, sensor->otp_data + offset, bytes);
++	mutex_unlock(&sensor->lock);
++
++	return ret;
++}
++
++static int t4ka3_mipad2_otp_cal_read(void *context, unsigned int offset,
++				     void *val, size_t bytes)
++{
++	struct t4ka3_data *sensor = context;
++	int ret;
++
++	if (offset > T4KA3_MIPAD2_OTP_CAL_SIZE ||
++	    bytes > T4KA3_MIPAD2_OTP_CAL_SIZE - offset)
++		return -EINVAL;
++	if (!bytes)
++		return 0;
++
++	mutex_lock(&sensor->lock);
++	ret = t4ka3_mipad2_fetch_otp(sensor);
++	if (!ret)
++		ret = sensor->otp_cal_error;
++	if (!ret)
++		memcpy(val, sensor->otp_cal_data + offset, bytes);
++	mutex_unlock(&sensor->lock);
++
++	return ret;
++}
++
++static int t4ka3_register_mipad2_otp(struct t4ka3_data *sensor)
++{
++	struct nvmem_config raw_config = {
++		.dev = sensor->dev,
++		.name = "mipad2-t4ka3-otp",
++		.id = NVMEM_DEVID_NONE,
++		.type = NVMEM_TYPE_OTP,
++		.read_only = true,
++		.root_only = false,
++		.reg_read = t4ka3_mipad2_otp_read,
++		.size = T4KA3_MIPAD2_OTP_SIZE,
++		.word_size = 1,
++		.stride = 1,
++		.priv = sensor,
++	};
++	struct nvmem_config cal_config = {
++		.dev = sensor->dev,
++		.name = "mipad2-t4ka3-otp-calibrated",
++		.id = NVMEM_DEVID_NONE,
++		.type = NVMEM_TYPE_OTP,
++		.read_only = true,
++		.root_only = false,
++		.reg_read = t4ka3_mipad2_otp_cal_read,
++		.size = T4KA3_MIPAD2_OTP_CAL_SIZE,
++		.word_size = 1,
++		.stride = 1,
++		.priv = sensor,
++	};
++	int ret;
++
++	if (!t4ka3_has_mipad2_otp(sensor))
++		return 0;
++
++	sensor->otp_nvmem = devm_nvmem_register(sensor->dev, &raw_config);
++	ret = PTR_ERR_OR_ZERO(sensor->otp_nvmem);
++	if (ret)
++		return ret;
++
++	sensor->otp_cal_nvmem = devm_nvmem_register(sensor->dev, &cal_config);
++	if (IS_ERR(sensor->otp_cal_nvmem)) {
++		ret = PTR_ERR(sensor->otp_cal_nvmem);
++		dev_warn(sensor->dev,
++			 "failed to register calibrated OTP NVMEM: %pe\n",
++			 ERR_PTR(ret));
++		sensor->otp_cal_nvmem = NULL;
++	}
++
++	return 0;
++}
++
+ /* init settings */
+ static const struct cci_reg_sequence t4ka3_init_config[] = {
+ 	{ CCI_REG8(0x4136), 0x13 },
+@@ -304,8 +651,9 @@ static int t4ka3_update_exposure_range(struct t4ka3_data *sensor,
+ 	int exp_max = fmt->height + sensor->ctrls.vblank->val -
+ 		      T4KA3_COARSE_INTEGRATION_TIME_MARGIN;
+ 
+-	return __v4l2_ctrl_modify_range(sensor->ctrls.exposure, 0, exp_max,
+-					1, exp_max);
++	return __v4l2_ctrl_modify_range(sensor->ctrls.exposure,
++					T4KA3_COARSE_INTEGRATION_TIME_MIN,
++					exp_max, 1, exp_max);
+ }
+ 
+ static void t4ka3_fill_format(struct t4ka3_data *sensor,
+@@ -320,24 +668,22 @@ static void t4ka3_fill_format(struct t4ka3_data *sensor,
+ 	t4ka3_set_bayer_order(sensor, fmt);
+ }
+ 
++static int t4ka3_binning(const struct v4l2_mbus_framefmt *fmt,
++			 const struct v4l2_rect *crop)
++{
++	if (fmt->width <= crop->width / 2 && fmt->height <= crop->height / 2)
++		return 2;
++
++	return 1;
++}
++
+ static void t4ka3_calc_mode(struct t4ka3_data *sensor,
+ 			    struct v4l2_mbus_framefmt *fmt,
+ 			    struct v4l2_rect *crop)
+ {
+-	int width;
+-	int height;
+-	int binning;
+-
+-	width = fmt->width;
+-	height = fmt->height;
+-
+-	if (width <= (crop->width / 2) && height <= (crop->height / 2))
+-		binning = 2;
+-	else
+-		binning = 1;
+-
+-	width *= binning;
+-	height *= binning;
++	int binning = t4ka3_binning(fmt, crop);
++	int width = fmt->width * binning;
++	int height = fmt->height * binning;
+ 
+ 	sensor->mode.binning = binning;
+ 	sensor->mode.win_x = (crop->left + (crop->width - width) / 2) & ~1;
+@@ -351,15 +697,15 @@ static void t4ka3_calc_mode(struct t4ka3_data *sensor,
+ 	sensor->mode.win_y = DIV_ROUND_UP(sensor->mode.win_y, binning);
+ }
+ 
+-static void t4ka3_get_vblank_limits(struct t4ka3_data *sensor,
+-				    struct v4l2_subdev_state *state,
++static void t4ka3_get_vblank_limits(int height, int binning,
+ 				    int *min, int *max, int *def)
+ {
+-	struct v4l2_mbus_framefmt *fmt = v4l2_subdev_state_get_format(state, 0);
+-
+-	*min = T4KA3_MIN_VBLANK + (sensor->mode.binning - 1) * fmt->height;
+-	*max = T4KA3_MAX_VBLANK - fmt->height;
+-	*def = T4KA3_LINES_PER_FRAME_30FPS - fmt->height;
++	*min = T4KA3_MIN_VBLANK + (binning - 1) * height;
++	/* A minimum-size crop must still allow one exposure line + margin. */
++	*min = max(*min, T4KA3_COARSE_INTEGRATION_TIME_MARGIN +
++		   T4KA3_COARSE_INTEGRATION_TIME_MIN - height);
++	*max = T4KA3_MAX_VBLANK - height;
++	*def = T4KA3_LINES_PER_FRAME_30FPS - height;
+ }
+ 
+ static int t4ka3_set_pad_format(struct v4l2_subdev *sd,
+@@ -369,21 +715,29 @@ static int t4ka3_set_pad_format(struct v4l2_subdev *sd,
+ {
+ 	struct t4ka3_data *sensor = to_t4ka3_sensor(sd);
+ 	struct v4l2_mbus_framefmt *fmt = &format->format;
+-	struct v4l2_rect *crop =
+-		v4l2_subdev_state_get_crop(sd_state, format->pad);
++	struct v4l2_rect *crop;
+ 	unsigned int width, height;
+ 	int min, max, def, ret = 0;
+ 
+-	/* Limit set_fmt max size to crop width / height */
+-	width = clamp_val(ALIGN(format->format.width, 2),
+-			  T4KA3_MIN_CROP_WIDTH, crop->width);
+-	height = clamp_val(ALIGN(format->format.height, 2),
+-			   T4KA3_MIN_CROP_HEIGHT, crop->height);
+-	t4ka3_fill_format(sensor, &format->format, width, height);
++	if (format->pad || !sd_state ||
++	    (format->which != V4L2_SUBDEV_FORMAT_ACTIVE &&
++	     format->which != V4L2_SUBDEV_FORMAT_TRY))
++		return -EINVAL;
+ 
++	/* The core holds the shared state/control lock; do not lock it twice. */
++	lockdep_assert_held(sensor->sd.state_lock);
+ 	if (format->which == V4L2_SUBDEV_FORMAT_ACTIVE && sensor->streaming)
+ 		return -EBUSY;
+ 
++	crop = v4l2_subdev_state_get_crop(sd_state, format->pad);
++
++	/* Limit set_fmt max size to crop width / height */
++	width = ALIGN(clamp_val(format->format.width, T4KA3_MIN_CROP_WIDTH,
++				crop->width), 2);
++	height = ALIGN(clamp_val(format->format.height, T4KA3_MIN_CROP_HEIGHT,
++				 crop->height), 2);
++	t4ka3_fill_format(sensor, &format->format, width, height);
++
+ 	*v4l2_subdev_state_get_format(sd_state, 0) = format->format;
+ 
+ 	if (format->which == V4L2_SUBDEV_FORMAT_TRY)
+@@ -392,7 +746,8 @@ static int t4ka3_set_pad_format(struct v4l2_subdev *sd,
+ 	t4ka3_calc_mode(sensor, fmt, crop);
+ 
+ 	/* vblank range is height dependent adjust and reset to default */
+-	t4ka3_get_vblank_limits(sensor, sd_state, &min, &max, &def);
++	t4ka3_get_vblank_limits(fmt->height, sensor->mode.binning, &min, &max,
++				&def);
+ 	ret = __v4l2_ctrl_modify_range(sensor->ctrls.vblank, min, max, 1, def);
+ 	if (ret)
+ 		return ret;
+@@ -465,6 +820,30 @@ static int t4ka3_detect(struct t4ka3_data *sensor, u16 *id)
+ 	return 0;
+ }
+ 
++static int t4ka3_color_gain_configure(struct t4ka3_data *sensor)
++{
++	u32 red_gain;
++	u32 blue_gain;
++	int ret = 0;
++
++	/* RED/BLUE balance controls use a Q10 multiplier, 1024 == 1.0x. */
++	red_gain = DIV_ROUND_CLOSEST(T4KA3_DIGITAL_GAIN_UNITY *
++				     sensor->ctrls.red_balance->val,
++				     T4KA3_COLOR_BALANCE_UNITY);
++	blue_gain = DIV_ROUND_CLOSEST(T4KA3_DIGITAL_GAIN_UNITY *
++				      sensor->ctrls.blue_balance->val,
++				      T4KA3_COLOR_BALANCE_UNITY);
++
++	cci_write(sensor->regmap, T4KA3_REG_DIGGAIN_GREEN_R,
++		  T4KA3_DIGITAL_GAIN_UNITY, &ret);
++	cci_write(sensor->regmap, T4KA3_REG_DIGGAIN_RED, red_gain, &ret);
++	cci_write(sensor->regmap, T4KA3_REG_DIGGAIN_BLUE, blue_gain, &ret);
++	cci_write(sensor->regmap, T4KA3_REG_DIGGAIN_GREEN_B,
++		  T4KA3_DIGITAL_GAIN_UNITY, &ret);
++
++	return ret;
++}
++
+ static int t4ka3_s_ctrl(struct v4l2_ctrl *ctrl)
+ {
+ 	struct t4ka3_data *sensor = ctrl_to_t4ka3(ctrl);
+@@ -510,6 +889,10 @@ static int t4ka3_s_ctrl(struct v4l2_ctrl *ctrl)
+ 		ret = cci_write(sensor->regmap, T4KA3_REG_GLOBAL_GAIN,
+ 				ctrl->val, NULL);
+ 		break;
++	case V4L2_CID_RED_BALANCE:
++	case V4L2_CID_BLUE_BALANCE:
++		ret = t4ka3_color_gain_configure(sensor);
++		break;
+ 	default:
+ 		ret = -EINVAL;
+ 		break;
+@@ -555,54 +938,95 @@ static int t4ka3_set_mode(struct t4ka3_data *sensor,
+ 	return ret;
+ }
+ 
++static int t4ka3_release_group_hold(struct t4ka3_data *sensor)
++{
++	int ret;
++
++	if (!sensor->group_hold_pending)
++		return 0;
++
++	ret = cci_write(sensor->regmap, T4KA3_REG_PARAM_HOLD, 0, NULL);
++	if (!ret)
++		sensor->group_hold_pending = false;
++
++	return ret;
++}
++
+ static int t4ka3_enable_stream(struct v4l2_subdev *sd,
+ 			       struct v4l2_subdev_state *state,
+ 			       u32 pad, u64 streams_mask)
+ {
+ 	struct t4ka3_data *sensor = to_t4ka3_sensor(sd);
++	int recovery;
+ 	int ret;
+ 
+-	ret = pm_runtime_get_sync(sensor->sd.dev);
++	ret = pm_runtime_resume_and_get(sensor->sd.dev);
+ 	if (ret < 0) {
+ 		dev_err(sensor->dev, "power-up err.\n");
+-		goto error_powerdown;
++		return ret;
+ 	}
++	/* A previous stop may have failed while another PM user held power. */
++	ret = cci_write(sensor->regmap, T4KA3_REG_STREAM, 0, NULL);
++	if (ret)
++		goto error_recover;
++
++	ret = t4ka3_release_group_hold(sensor);
++	if (ret)
++		goto error_recover;
++
++	ret = cci_multi_reg_write(sensor->regmap, t4ka3_init_config,
++				  ARRAY_SIZE(t4ka3_init_config), NULL);
++	if (ret)
++		goto error_recover;
+ 
+-	cci_multi_reg_write(sensor->regmap, t4ka3_init_config,
+-			    ARRAY_SIZE(t4ka3_init_config), &ret);
+-	/* enable group hold */
++	sensor->group_hold_pending = true;
+ 	cci_write(sensor->regmap, T4KA3_REG_PARAM_HOLD, 1, &ret);
+ 	cci_multi_reg_write(sensor->regmap, t4ka3_pre_mode_set_regs,
+ 			    ARRAY_SIZE(t4ka3_pre_mode_set_regs), &ret);
+ 	if (ret)
+-		goto error_powerdown;
++		goto error_recover;
+ 
+ 	ret = t4ka3_set_mode(sensor, state);
+ 	if (ret)
+-		goto error_powerdown;
++		goto error_recover;
+ 
+ 	ret = cci_multi_reg_write(sensor->regmap, t4ka3_post_mode_set_regs,
+ 				  ARRAY_SIZE(t4ka3_post_mode_set_regs), NULL);
+ 	if (ret)
+-		goto error_powerdown;
++		goto error_recover;
+ 
+ 	/* Restore value of all ctrls */
+ 	ret = __v4l2_ctrl_handler_setup(&sensor->ctrls.handler);
+ 	if (ret)
+-		goto error_powerdown;
++		goto error_recover;
+ 
+-	/* disable group hold */
+-	cci_write(sensor->regmap, T4KA3_REG_PARAM_HOLD, 0, &ret);
+-	cci_write(sensor->regmap, T4KA3_REG_STREAM, 1, &ret);
++	ret = t4ka3_release_group_hold(sensor);
+ 	if (ret)
+-		goto error_powerdown;
++		goto error_recover;
++
++	ret = cci_write(sensor->regmap, T4KA3_REG_STREAM, 1, NULL);
++	if (ret)
++		goto error_recover;
+ 
+ 	sensor->streaming = 1;
+ 
+-	return ret;
++	return 0;
+ 
+-error_powerdown:
+-	pm_runtime_put(sensor->sd.dev);
++error_recover:
++	/* Do not publish failed stream-on, even if the write took effect. */
++	recovery = cci_write(sensor->regmap, T4KA3_REG_STREAM, 0, NULL);
++	/* Don't commit a partial register group if standby is uncertain. */
++	if (!recovery)
++		recovery = t4ka3_release_group_hold(sensor);
++	if (recovery) {
++		dev_warn(sensor->dev, "start recovery failed: %d; requesting powerdown\n",
++			 recovery);
++		recovery = pm_runtime_put_sync_suspend(sensor->sd.dev);
++		if (recovery < 0 && recovery != -EBUSY)
++			dev_warn(sensor->dev, "start powerdown failed: %d\n", recovery);
++	} else {
++		pm_runtime_put(sensor->sd.dev);
++	}
+ 
+ 	return ret;
+ }
+@@ -614,15 +1038,21 @@ static int t4ka3_disable_stream(struct v4l2_subdev *sd,
+ 	struct t4ka3_data *sensor = to_t4ka3_sensor(sd);
+ 	int ret;
+ 
++	if (!sensor->streaming)
++		return 0;
++
+ 	ret = cci_write(sensor->regmap, T4KA3_REG_STREAM, 0, NULL);
+-	pm_runtime_put(sensor->sd.dev);
+ 	sensor->streaming = 0;
++	if (ret) {
++		dev_warn(sensor->dev, "stop failed: %d; requesting powerdown\n", ret);
++		ret = pm_runtime_put_sync_suspend(sensor->sd.dev);
++		if (ret && ret != -EBUSY)
++			dev_warn(sensor->dev, "stop powerdown failed: %d\n", ret);
++	} else {
++		pm_runtime_put(sensor->sd.dev);
++	}
+ 
+-	if (ret)
+-		dev_err(sensor->dev,
+-			"failed to disable stream with return value: %d\n",
+-			ret);
+-
++	/* Complete pad bookkeeping as well as the legacy s_stream wrapper. */
+ 	return 0;
+ }
+ 
+@@ -662,22 +1092,28 @@ static int t4ka3_set_selection(struct v4l2_subdev *sd,
+ 	struct v4l2_rect *crop;
+ 	struct v4l2_rect rect;
+ 
+-	if (sel->target != V4L2_SEL_TGT_CROP)
++	if (sel->target != V4L2_SEL_TGT_CROP || sel->pad || !state ||
++	    (sel->which != V4L2_SUBDEV_FORMAT_ACTIVE &&
++	     sel->which != V4L2_SUBDEV_FORMAT_TRY))
+ 		return -EINVAL;
+ 
++	lockdep_assert_held(sensor->sd.state_lock);
++	if (sel->which == V4L2_SUBDEV_FORMAT_ACTIVE && sensor->streaming)
++		return -EBUSY;
++
+ 	/*
+ 	 * Clamp the boundaries of the crop rectangle to the size of the sensor
+ 	 * pixel array. Align to multiples of 2 to ensure Bayer pattern isn't
+ 	 * disrupted.
+ 	 */
+-	rect.left = clamp_val(ALIGN(sel->r.left, 2),
+-			      T4KA3_NATIVE_START_LEFT, T4KA3_NATIVE_WIDTH);
+-	rect.top = clamp_val(ALIGN(sel->r.top, 2),
+-			     T4KA3_NATIVE_START_TOP, T4KA3_NATIVE_HEIGHT);
+-	rect.width = clamp_val(ALIGN(sel->r.width, 2), T4KA3_MIN_CROP_WIDTH,
+-			       T4KA3_NATIVE_WIDTH - rect.left);
+-	rect.height = clamp_val(ALIGN(sel->r.height, 2), T4KA3_MIN_CROP_HEIGHT,
+-				T4KA3_NATIVE_HEIGHT - rect.top);
++	rect.left = ALIGN(clamp_val(sel->r.left, T4KA3_NATIVE_START_LEFT,
++				    T4KA3_NATIVE_WIDTH - T4KA3_MIN_CROP_WIDTH), 2);
++	rect.top = ALIGN(clamp_val(sel->r.top, T4KA3_NATIVE_START_TOP,
++				   T4KA3_NATIVE_HEIGHT - T4KA3_MIN_CROP_HEIGHT), 2);
++	rect.width = ALIGN(clamp_val(sel->r.width, T4KA3_MIN_CROP_WIDTH,
++				     T4KA3_NATIVE_WIDTH - rect.left), 2);
++	rect.height = ALIGN(clamp_val(sel->r.height, T4KA3_MIN_CROP_HEIGHT,
++				      T4KA3_NATIVE_HEIGHT - rect.top), 2);
+ 
+ 	crop = v4l2_subdev_state_get_crop(state, sel->pad);
+ 
+@@ -689,11 +1125,14 @@ static int t4ka3_set_selection(struct v4l2_subdev *sd,
+ 		format = v4l2_subdev_state_get_format(state, sel->pad);
+ 		format->width = rect.width;
+ 		format->height = rect.height;
+-		if (sel->which == V4L2_SUBDEV_FORMAT_ACTIVE)
+-			t4ka3_calc_mode(sensor, format, crop);
+ 	}
+ 
+-	sel->r = *crop = rect;
++	/* Position-only changes also require a new window, using the NEW crop. */
++	*crop = rect;
++	if (sel->which == V4L2_SUBDEV_FORMAT_ACTIVE)
++		t4ka3_calc_mode(sensor,
++				v4l2_subdev_state_get_format(state, sel->pad), crop);
++	sel->r = rect;
+ 
+ 	return 0;
+ }
+@@ -747,18 +1186,36 @@ static int t4ka3_check_hwcfg(struct t4ka3_data *sensor)
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = v4l2_link_freq_to_bitmap(sensor->dev, bus_cfg.link_frequencies,
+-				       bus_cfg.nr_of_link_frequencies,
+-				       link_freq_menu_items,
+-				       ARRAY_SIZE(link_freq_menu_items),
+-				       &link_freq_bitmap);
+-
+-	if (ret < 0)
+-		goto out_free_bus_cfg;
++	/*
++	 * Mi Pad 2 firmware does not expose link-frequencies for XMCC0003.
++	 * The sensor timing is fixed, so use the driver's known value when
++	 * the IPU software-node property is absent.  Newer firmware may
++	 * provide the property, in which case validate it as usual.
++	 */
++	if (!bus_cfg.nr_of_link_frequencies) {
++		dev_warn(sensor->dev,
++			 "no link frequencies in firmware, using %llu Hz\n",
++			 T4KA3_LINK_FREQ);
++		sensor->link_freq_index = 0;
++		ret = 0;
++	} else {
++		ret = v4l2_link_freq_to_bitmap(sensor->dev,
++					       bus_cfg.link_frequencies,
++					       bus_cfg.nr_of_link_frequencies,
++					       link_freq_menu_items,
++					       ARRAY_SIZE(link_freq_menu_items),
++					       &link_freq_bitmap);
++
++		if (ret < 0)
++			goto out_free_bus_cfg;
++
++		sensor->link_freq_index = ffs(link_freq_bitmap) - 1;
++	}
+ 
+-	sensor->link_freq_index = ffs(link_freq_bitmap) - 1;
++	/* 4 MIPI lanes; the Mi Pad 2 ACPI endpoint reports zero. */
++	if (!bus_cfg.bus.mipi_csi2.num_data_lanes)
++		bus_cfg.bus.mipi_csi2.num_data_lanes = 4;
+ 
+-	/* 4 MIPI lanes */
+ 	if (bus_cfg.bus.mipi_csi2.num_data_lanes != 4) {
+ 		ret = dev_err_probe(sensor->dev, -EINVAL,
+ 				    "number of CSI2 data lanes %u is not supported\n",
+@@ -786,6 +1243,92 @@ static int t4ka3_init_state(struct v4l2_subdev *sd,
+ 	return 0;
+ }
+ 
++static int t4ka3_get_frame_interval_range(struct v4l2_subdev *sd,
++					  struct v4l2_subdev_state *state,
++					  u32 pad, u32 stream,
++					  struct v4l2_frmival_stepwise *range)
++{
++	const struct v4l2_mbus_framefmt *fmt;
++	const struct v4l2_rect *crop;
++	int min, max, def;
++
++	if (!state || pad || stream)
++		return -EINVAL;
++
++	fmt = v4l2_subdev_state_get_format(state, pad);
++	crop = v4l2_subdev_state_get_crop(state, pad);
++	if (!fmt->width || !fmt->height)
++		return -EINVAL;
++
++	t4ka3_get_vblank_limits(fmt->height, t4ka3_binning(fmt, crop), &min,
++				&max, &def);
++	range->min = (struct v4l2_fract) {
++		.numerator = T4KA3_PIXELS_PER_LINE * (fmt->height + min),
++		.denominator = T4KA3_PIXEL_RATE,
++	};
++	range->max = (struct v4l2_fract) {
++		.numerator = T4KA3_PIXELS_PER_LINE * (fmt->height + max),
++		.denominator = T4KA3_PIXEL_RATE,
++	};
++	range->step = (struct v4l2_fract) {
++		.numerator = T4KA3_PIXELS_PER_LINE,
++		.denominator = T4KA3_PIXEL_RATE,
++	};
++
++	return 0;
++}
++
++static int t4ka3_get_frame_interval(struct v4l2_subdev *sd,
++				     struct v4l2_subdev_state *sd_state,
++				     struct v4l2_subdev_frame_interval *interval)
++{
++	struct t4ka3_data *sensor = to_t4ka3_sensor(sd);
++	unsigned int frame_size;
++	unsigned int divisor;
++
++	if (interval->which != V4L2_SUBDEV_FORMAT_ACTIVE || interval->pad)
++		return -EINVAL;
++
++	frame_size = T4KA3_PIXELS_PER_LINE *
++		(v4l2_subdev_state_get_format(sd_state, 0)->height + sensor->ctrls.vblank->val);
++	divisor = gcd(frame_size, T4KA3_PIXEL_RATE);
++	interval->interval.numerator = frame_size / divisor;
++	interval->interval.denominator = T4KA3_PIXEL_RATE / divisor;
++
++	return 0;
++}
++
++static int t4ka3_set_frame_interval(struct v4l2_subdev *sd,
++				     struct v4l2_subdev_state *sd_state,
++				     struct v4l2_subdev_frame_interval *interval)
++{
++	struct t4ka3_data *sensor = to_t4ka3_sensor(sd);
++	struct v4l2_ctrl *vblank = sensor->ctrls.vblank;
++	u64 numerator, denominator, lines;
++	unsigned int height;
++	int ret;
++
++	if (interval->which != V4L2_SUBDEV_FORMAT_ACTIVE || interval->pad)
++		return -EINVAL;
++
++	height = v4l2_subdev_state_get_format(sd_state, 0)->height;
++	if (!interval->interval.numerator || !interval->interval.denominator) {
++		lines = height + vblank->default_value;
++	} else {
++		numerator = (u64)T4KA3_PIXEL_RATE * interval->interval.numerator;
++		denominator = (u64)T4KA3_PIXELS_PER_LINE * interval->interval.denominator;
++		lines = div64_u64(numerator + denominator / 2, denominator);
++		lines = clamp_t(u64, lines, height + vblank->minimum,
++				height + vblank->maximum);
++	}
++
++	ret = __v4l2_ctrl_s_ctrl(vblank, lines - height);
++	if (ret)
++		return ret;
++
++	return t4ka3_get_frame_interval(sd, sd_state, interval);
++}
++
+ static const struct v4l2_ctrl_ops t4ka3_ctrl_ops = {
+ 	.s_ctrl = t4ka3_s_ctrl,
+ };
+@@ -801,6 +1344,9 @@ static const struct v4l2_subdev_pad_ops t4ka3_pad_ops = {
+ 	.set_fmt = t4ka3_set_pad_format,
+ 	.get_selection = t4ka3_get_selection,
+ 	.set_selection = t4ka3_set_selection,
++	.get_frame_interval = t4ka3_get_frame_interval,
++	.get_frame_interval_range = t4ka3_get_frame_interval_range,
++	.set_frame_interval = t4ka3_set_frame_interval,
+ 	.enable_streams = t4ka3_enable_stream,
+ 	.disable_streams = t4ka3_disable_stream,
+ };
+@@ -832,7 +1378,7 @@ static int t4ka3_init_controls(struct t4ka3_data *sensor)
+ 		"Random Data",
+ 	};
+ 
+-	v4l2_ctrl_handler_init(hdl, 11);
++	v4l2_ctrl_handler_init(hdl, 13);
+ 
+ 	hdl->lock = &sensor->lock;
+ 
+@@ -856,7 +1402,8 @@ static int t4ka3_init_controls(struct t4ka3_data *sensor)
+ 	crop = v4l2_subdev_state_get_crop(state, 0);
+ 
+ 	t4ka3_calc_mode(sensor, fmt, crop);
+-	t4ka3_get_vblank_limits(sensor, state, &min, &max, &def);
++	t4ka3_get_vblank_limits(fmt->height, sensor->mode.binning, &min, &max,
++				&def);
+ 
+ 	v4l2_subdev_unlock_state(state);
+ 
+@@ -864,24 +1411,44 @@ static int t4ka3_init_controls(struct t4ka3_data *sensor)
+ 					  min, max, 1, def);
+ 
+ 	def = T4KA3_PIXELS_PER_LINE - T4KA3_ACTIVE_WIDTH;
+-	ctrls->hblank = v4l2_ctrl_new_std(hdl, ops, V4L2_CID_HBLANK,
++	/* Fixed line length: HBLANK is metadata, not a hardware control. */
++	ctrls->hblank = v4l2_ctrl_new_std(hdl, NULL, V4L2_CID_HBLANK,
+ 					  def, def, 1, def);
+ 
+ 	max = T4KA3_LINES_PER_FRAME_30FPS -
+ 	      T4KA3_COARSE_INTEGRATION_TIME_MARGIN;
+ 	ctrls->exposure = v4l2_ctrl_new_std(hdl, ops, V4L2_CID_EXPOSURE,
+-					    0, max, 1, max);
++					    T4KA3_COARSE_INTEGRATION_TIME_MIN,
++					    max, 1, max);
+ 
+ 	ctrls->gain = v4l2_ctrl_new_std(hdl, ops, V4L2_CID_ANALOGUE_GAIN,
+ 					T4KA3_MIN_GLOBAL_GAIN_SUPPORTED,
+ 					T4KA3_MAX_GLOBAL_GAIN_SUPPORTED,
+ 					1, T4KA3_MIN_GLOBAL_GAIN_SUPPORTED);
+ 
++	ctrls->red_balance = v4l2_ctrl_new_std(hdl, ops, V4L2_CID_RED_BALANCE,
++					      T4KA3_COLOR_BALANCE_MIN,
++					      T4KA3_COLOR_BALANCE_MAX, 1,
++					      T4KA3_RED_BALANCE_DEF);
++	ctrls->blue_balance = v4l2_ctrl_new_std(hdl, ops, V4L2_CID_BLUE_BALANCE,
++					       T4KA3_COLOR_BALANCE_MIN,
++					       T4KA3_COLOR_BALANCE_MAX, 1,
++					       T4KA3_BLUE_BALANCE_DEF);
++
+ 	ret = v4l2_fwnode_device_parse(sensor->dev, &props);
+ 	if (ret)
+ 		return ret;
+ 
+-	v4l2_ctrl_new_fwnode_properties(hdl, ops, &props);
++	/* The sensor is physically clockwise from the Linux display orientation. */
++	if (props.orientation == V4L2_FWNODE_PROPERTY_UNSET)
++		props.orientation = V4L2_FWNODE_ORIENTATION_BACK;
++	if (props.rotation == V4L2_FWNODE_PROPERTY_UNSET &&
++	    ACPI_COMPANION(sensor->dev))
++		props.rotation = 270;
++
++	ret = v4l2_ctrl_new_fwnode_properties(hdl, ops, &props);
++	if (ret)
++		return ret;
+ 
+ 	if (hdl->error)
+ 		return hdl->error;
+@@ -900,36 +1467,67 @@ static int t4ka3_pm_suspend(struct device *dev)
+ {
+ 	struct t4ka3_data *sensor = dev_get_drvdata(dev);
+ 
+-	gpiod_set_value_cansleep(sensor->powerdown_gpio, 1);
+-	gpiod_set_value_cansleep(sensor->reset_gpio, 1);
++	if (sensor->powerdown_gpio)
++		gpiod_set_value_cansleep(sensor->powerdown_gpio, 1);
++	if (sensor->reset_gpio)
++		gpiod_set_value_cansleep(sensor->reset_gpio, 1);
+ 
+ 	return 0;
+ }
+ 
+-static int t4ka3_pm_resume(struct device *dev)
++static int t4ka3_power_on(struct t4ka3_data *sensor, bool mipad2)
+ {
+-	struct t4ka3_data *sensor = dev_get_drvdata(dev);
+ 	u16 sensor_id;
+-	int ret;
+ 
+ 	usleep_range(5000, 6000);
+ 
+-	gpiod_set_value_cansleep(sensor->powerdown_gpio, 0);
+-	gpiod_set_value_cansleep(sensor->reset_gpio, 0);
++	if (sensor->powerdown_gpio)
++		gpiod_set_value_cansleep(sensor->powerdown_gpio, 0);
++
++	/*
++	 * Mi Pad 2 Android's __power_up() pulses reset after releasing
++	 * powerdown. Both descriptors are active-low on this board, so the
++	 * physical high-low-high pulse is logical 0-1-0. ACPI still owns the
++	 * rails and PMC clock; do not duplicate the legacy GMIN power writes.
++	 */
++	if (sensor->reset_gpio && mipad2) {
++		fsleep(1000);
++		gpiod_set_value_cansleep(sensor->reset_gpio, 0);
++		fsleep(1000);
++		gpiod_set_value_cansleep(sensor->reset_gpio, 1);
++		fsleep(1000);
++	}
++	if (sensor->reset_gpio)
++		gpiod_set_value_cansleep(sensor->reset_gpio, 0);
+ 
+ 	/* waiting for the sensor after powering up */
+ 	fsleep(20000);
+ 
+-	ret = t4ka3_detect(sensor, &sensor_id);
+-	if (ret) {
+-		dev_err(sensor->dev, "sensor detect failed\n");
+-		gpiod_set_value_cansleep(sensor->powerdown_gpio, 1);
+-		gpiod_set_value_cansleep(sensor->reset_gpio, 1);
++	return t4ka3_detect(sensor, &sensor_id);
++}
+ 
+-		return ret;
++static int t4ka3_pm_resume(struct device *dev)
++{
++	struct t4ka3_data *sensor = dev_get_drvdata(dev);
++	bool mipad2 = t4ka3_has_mipad2_otp(sensor);
++	unsigned int attempts = mipad2 ? 4 : 1;
++	int ret;
++
++	/* The Mi Pad 2 Android driver allows four power-on attempts. */
++	for (;;) {
++		ret = t4ka3_power_on(sensor, mipad2);
++		if (!ret)
++			return 0;
++
++		t4ka3_pm_suspend(dev);
++		if (ret != -EREMOTEIO || attempts == 1)
++			break;
++		attempts--;
++		usleep_range(10000, 15000);
+ 	}
+ 
+-	return 0;
++	dev_err(dev, "sensor detect failed\n");
++	return ret;
+ }
+ 
+ static DEFINE_RUNTIME_DEV_PM_OPS(t4ka3_pm_ops, t4ka3_pm_suspend,
+@@ -978,10 +1576,14 @@ static int t4ka3_probe(struct i2c_client *client)
+ 
+ 	sensor->powerdown_gpio = devm_gpiod_get(&client->dev, "powerdown",
+ 						GPIOD_OUT_HIGH);
+-	if (IS_ERR(sensor->powerdown_gpio))
++	if (IS_ERR(sensor->powerdown_gpio)) {
++		/* GPIO lookup tables are installed by the AtomISP bridge. */
++		if (PTR_ERR(sensor->powerdown_gpio) == -ENOENT)
++			return -EPROBE_DEFER;
+ 		return dev_err_probe(&client->dev,
+ 				     PTR_ERR(sensor->powerdown_gpio),
+ 				     "getting powerdown GPIO\n");
++	}
+ 
+ 	sensor->reset_gpio = devm_gpiod_get_optional(&client->dev, "reset",
+ 						     GPIOD_OUT_HIGH);
+@@ -1000,7 +1602,8 @@ static int t4ka3_probe(struct i2c_client *client)
+ 	pm_runtime_set_active(&client->dev);
+ 	pm_runtime_enable(&client->dev);
+ 
+-	sensor->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
++	sensor->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE |
++			    V4L2_SUBDEV_FL_HAS_EVENTS;
+ 	sensor->pad.flags = MEDIA_PAD_FL_SOURCE;
+ 	sensor->sd.entity.function = MEDIA_ENT_F_CAM_SENSOR;
+ 
+@@ -1019,6 +1622,10 @@ static int t4ka3_probe(struct i2c_client *client)
+ 	if (ret)
+ 		goto err_controls;
+ 
++	ret = t4ka3_register_mipad2_otp(sensor);
++	if (ret)
++		goto err_controls;
++
+ 	ret = v4l2_async_register_subdev_sensor(&sensor->sd);
+ 	if (ret)
+ 		goto err_controls;
+@@ -1043,6 +1650,7 @@ err_pm_disable:
+ }
+ 
+ static const struct acpi_device_id t4ka3_acpi_match[] = {
++	{ "TOSB0001" },
+ 	{ "XMCC0003" },
+ 	{}
+ };
+diff --git a/drivers/media/pci/intel/ipu-bridge.c b/drivers/media/pci/intel/ipu-bridge.c
+index 3739c4a2a8c4361e52a6a0f9590cf8bd8747d24a..7d8c49893d24b6d63c7a8132eb50b19062f1b9a8 100644
+--- a/drivers/media/pci/intel/ipu-bridge.c
++++ b/drivers/media/pci/intel/ipu-bridge.c
+@@ -120,6 +120,8 @@ static const struct ipu_sensor_config ipu_supported_sensors[] = {
+ 	IPU_SENSOR_CONFIG("OVTI5693", 1, 419200000),
+ 	/* Omnivision OV8856 */
+ 	IPU_SENSOR_CONFIG("OVTI8856", 3, 180000000, 360000000, 720000000),
++	/* Toshiba T4KA3 (Mi Pad 2 rear camera) */
++	IPU_SENSOR_CONFIG("TOSB0001", 1, 321468000),
+ 	/* Sony IMX471 */
+ 	IPU_SENSOR_CONFIG("SONY471A", 1, 200000000),
+ 	/* Sony IMX471 (found on Lenovo X1 Carbon G14) */
+@@ -297,6 +299,7 @@ static const char * const ipu_vcm_types[] = {
+ 	"dw9714",
+ 	"ad5816",
+ 	"dw9719",
++	"dw9761",
+ 	"dw9718",
+ 	"dw9806b",
+ 	"wv517s",
+diff --git a/drivers/staging/media/atomisp/include/linux/atomisp.h b/drivers/staging/media/atomisp/include/linux/atomisp.h
+index 7d7f57c2d67c8b1e592c0f8d87cae27d7d41fd91..878145d397f5663803d8086523f068ace8817535 100644
+--- a/drivers/staging/media/atomisp/include/linux/atomisp.h
++++ b/drivers/staging/media/atomisp/include/linux/atomisp.h
+@@ -37,6 +37,33 @@
+  */
+ #define ATOMISP_BUFFER_HAS_PER_FRAME_SETTING	0x80000000
+ 
++/* Buffer metadata layout is per file handle, selected before allocation. */
++#define ATOMISP_BUFFER_METADATA_STANDARD	0
++#define ATOMISP_BUFFER_METADATA_LEGACY	1
++#define ATOMISP_BUFFER_METADATA_ANDROID	2
++
++/*
++ * Correlate metadata with the index, sequence and timeval timestamp returned
++ * by DQBUF. timestamp_us is tv_sec * 1000000 + tv_usec, not a kernel pointer.
++ * Query before requeueing the buffer; a stale or absent record is EAGAIN.
++ * exp_id is unencoded in this interface; flags contains only V4L2_BUF_FLAG_ERROR.
++ */
++struct atomisp_frame_metadata {
++	__u32 index;
++	__u32 sequence;
++	__aligned_u64 timestamp_us;
++	__u32 exp_id;
++	__u32 isp_config_id;
++	__u32 flags;
++	__u32 reserved;
++};
++
++/* Offsets 50/51 are unused in the original Mi Pad 2 Android ABI. */
++#define ATOMISP_IOC_S_BUFFER_METADATA_MODE \
++	_IOW('v', BASE_VIDIOC_PRIVATE + 50, __u32)
++#define ATOMISP_IOC_G_FRAME_METADATA \
++	_IOWR('v', BASE_VIDIOC_PRIVATE + 51, struct atomisp_frame_metadata)
++
+ /* Custom format for RAW capture from M10MO 0x3130314d */
+ #define V4L2_PIX_FMT_CUSTOM_M10MO_RAW	v4l2_fourcc('M', '1', '0', '1')
+ 
+diff --git a/drivers/staging/media/atomisp/pci/atomisp_cmd.c b/drivers/staging/media/atomisp/pci/atomisp_cmd.c
+index e66a7d1c7a0e4a5f7084e813bba260230d70e4b5..fb49de595283ea4b926bddaa7943efb457cda195 100644
+--- a/drivers/staging/media/atomisp/pci/atomisp_cmd.c
++++ b/drivers/staging/media/atomisp/pci/atomisp_cmd.c
+@@ -6,6 +6,7 @@
+  *
+  * Copyright (c) 2010 Silicon Hive www.siliconhive.com.
+  */
++#include <linux/dmi.h>
+ #include <linux/errno.h>
+ #include <linux/firmware.h>
+ #include <linux/pci.h>
+@@ -81,7 +82,9 @@ struct atomisp_video_pipe *atomisp_to_video_pipe(struct video_device *dev)
+ 
+ static unsigned short atomisp_get_sensor_fps(struct atomisp_sub_device *asd)
+ {
+-	struct v4l2_subdev_frame_interval fi = { 0 };
++	struct v4l2_subdev_frame_interval fi = {
++		.which = V4L2_SUBDEV_FORMAT_ACTIVE,
++	};
+ 	struct atomisp_device *isp = asd->isp;
+ 
+ 	unsigned short fps = 0;
+@@ -254,6 +257,38 @@ done:
+ 	return ret;
+ }
+ 
++int atomisp_csi_set_ready(struct atomisp_device *isp, bool enable)
++{
++	struct pci_dev *pdev = to_pci_dev(isp->dev);
++	u32 control, updated;
++	int ret;
++
++	lockdep_assert_held(&isp->mutex);
++
++	/* Only needed on ANN B0/K0 and later. */
++	if (isp->media_dev.hw_revision < ((ATOMISP_HW_REVISION_ISP2401 <<
++					   ATOMISP_HW_REVISION_SHIFT) | ATOMISP_HW_STEPPING_B0))
++		return 0;
++
++	/* CSI_READY is bit 25. Preserve the live lane configuration. */
++	ret = pci_read_config_dword(pdev, MRFLD_PCI_CSI_CONTROL, &control);
++	if (ret)
++		return pcibios_err_to_errno(ret);
++	if (PCI_POSSIBLE_ERROR(control))
++		return -ENODEV;
++
++	if (enable)
++		updated = control | MRFLD_PCI_CSI_CONTROL_CSI_READY;
++	else
++		updated = control & ~MRFLD_PCI_CSI_CONTROL_CSI_READY;
++
++	if (updated == control)
++		return 0;
++
++	return pcibios_err_to_errno(pci_write_config_dword(pdev, MRFLD_PCI_CSI_CONTROL,
++							 updated));
++}
++
+ /*
+  * reset and restore ISP
+  */
+@@ -265,8 +300,11 @@ int atomisp_reset(struct atomisp_device *isp)
+ 	dev_dbg(isp->dev, "%s\n", __func__);
+ 
+ 	ret = atomisp_power_off(isp->dev);
+-	if (ret < 0)
++	if (ret < 0) {
+ 		dev_err(isp->dev, "atomisp_power_off failed, %d\n", ret);
++		isp->isp_fatal_error = true;
++		return ret;
++	}
+ 
+ 	ret = atomisp_power_on(isp->dev);
+ 	if (ret < 0) {
+@@ -317,22 +355,35 @@ void atomisp_msi_irq_init(struct atomisp_device *isp)
+ 	pci_write_config_word(pdev, PCI_COMMAND, msg16);
+ }
+ 
+-void atomisp_msi_irq_uninit(struct atomisp_device *isp)
++int atomisp_msi_irq_uninit(struct atomisp_device *isp)
+ {
+ 	struct pci_dev *pdev = to_pci_dev(isp->dev);
+ 	u32 msg32;
+ 	u16 msg16;
++	int ret;
+ 
+-	pci_read_config_dword(pdev, PCI_MSI_CAPID, &msg32);
++	ret = pcibios_err_to_errno(pci_read_config_dword(pdev, PCI_MSI_CAPID, &msg32));
++	if (ret)
++		return ret;
+ 	msg32 &=  ~(1 << MSI_ENABLE_BIT);
+-	pci_write_config_dword(pdev, PCI_MSI_CAPID, msg32);
++	ret = pcibios_err_to_errno(pci_write_config_dword(pdev, PCI_MSI_CAPID, msg32));
++	if (ret)
++		return ret;
+ 
+ 	msg32 = 0x0;
+-	pci_write_config_dword(pdev, PCI_INTERRUPT_CTRL, msg32);
++	ret = pcibios_err_to_errno(pci_write_config_dword(pdev, PCI_INTERRUPT_CTRL, msg32));
++	if (ret)
++		return ret;
+ 
+-	pci_read_config_word(pdev, PCI_COMMAND, &msg16);
++	ret = pcibios_err_to_errno(pci_read_config_word(pdev, PCI_COMMAND, &msg16));
++	if (ret)
++		return ret;
+ 	msg16 &= ~(PCI_COMMAND_MASTER);
+-	pci_write_config_word(pdev, PCI_COMMAND, msg16);
++	ret = pcibios_err_to_errno(pci_write_config_word(pdev, PCI_COMMAND, msg16));
++	if (ret)
++		return ret;
++
++	return 0;
+ }
+ 
+ static void atomisp_sof_event(struct atomisp_sub_device *asd)
+@@ -582,10 +633,16 @@ void atomisp_buffer_done(struct ia_css_frame *frame, enum vb2_buffer_state state
+ 
+ 	frame->vb.vb2_buf.timestamp = ktime_get_ns();
+ 	frame->vb.field = pipe->pix.field;
+-	frame->vb.sequence = atomic_read(&pipe->asd->sequence);
++	frame->vb.sequence = pipe->use_sof_sequence ?
++		atomic_read(&pipe->asd->sequence) : pipe->sequence;
+ 	list_del(&frame->queue);
++	/* Report the CSS frame footprint and exclude the page-aligned buffer tail. */
+ 	if (state == VB2_BUF_STATE_DONE)
+-		vb2_set_plane_payload(&frame->vb.vb2_buf, 0, pipe->pix.sizeimage);
++		vb2_set_plane_payload(&frame->vb.vb2_buf, 0, frame->data_bytes);
++	trace_atomisp_buffer_done(pipe->vdev.minor, frame->vb.vb2_buf.index,
++				  frame->vb.sequence, frame->exp_id, frame->isp_config_id,
++				  state, frame->vb.vb2_buf.timestamp,
++				  vb2_get_plane_payload(&frame->vb.vb2_buf, 0));
+ 	vb2_buffer_done(&frame->vb.vb2_buf, state);
+ }
+ 
+@@ -840,7 +897,26 @@ void atomisp_buf_done(struct atomisp_sub_device *asd, int error,
+ 	}
+ 	if (frame) {
+ 		spin_lock_irqsave(&pipe->irq_lock, irqflags);
++		if (buf_type == IA_CSS_BUFFER_TYPE_OUTPUT_FRAME ||
++		    buf_type == IA_CSS_BUFFER_TYPE_VF_OUTPUT_FRAME)
++			trace_atomisp_css_frame_timing(pipe->vdev.minor,
++				frame->vb.vb2_buf.index, buf_type, frame->exp_id,
++				frame->isp_config_id,
++				buffer.css_buffer.isys_eof_clock_tick.ticks,
++				buffer.css_buffer.timing_data.start_timer_value,
++				buffer.css_buffer.timing_data.end_timer_value);
+ 		atomisp_buffer_done(frame, error ? VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
++		/*
++		 * Buffered-sensor CSS disables receiver SOF interrupts. Count
++		 * frames actually returned by the ISP, including invalid frames,
++		 * rather than leaving every buffer at sequence 0. Flushes and
++		 * failed STREAMON returns must not advance this counter.
++		 * CSS exposure IDs wrap at 250 and explicitly do not account for
++		 * sensor-side drops (ia_css_event_public.h); they are not a V4L2
++		 * sequence. This fallback cannot expose losses inside the ISP.
++		 */
++		if (!pipe->use_sof_sequence)
++			pipe->sequence++;
+ 		spin_unlock_irqrestore(&pipe->irq_lock, irqflags);
+ 	}
+ 
+@@ -867,11 +943,12 @@ void atomisp_assert_recovery_work(struct work_struct *work)
+ 						  assert_recovery_work);
+ 	struct pci_dev *pdev = to_pci_dev(isp->dev);
+ 	unsigned long flags;
++	bool css_started = false;
+ 	int ret;
+ 
+ 	mutex_lock(&isp->mutex);
+ 
+-	if (!isp->asd.streaming)
++	if (!isp->asd.streaming || isp->asd.video_out.stopping)
+ 		goto out_unlock;
+ 
+ 	atomisp_css_irq_enable(isp, IA_CSS_IRQ_INFO_CSS_RECEIVER_SOF, false);
+@@ -905,23 +982,28 @@ void atomisp_assert_recovery_work(struct work_struct *work)
+ 			       isp->saved_regs.i_control | MRFLD_PCI_I_CONTROL_SRSE_RESET_MASK);
+ 
+ 	/* reset ISP and restore its state */
+-	atomisp_reset(isp);
++	ret = atomisp_reset(isp);
++	if (ret)
++		goto recovery_failed;
+ 
+ 	atomisp_css_input_set_mode(&isp->asd, IA_CSS_INPUT_MODE_BUFFERED_SENSOR);
+ 
+ 	/* Recreate streams destroyed by atomisp_css_stop() */
+-	atomisp_create_pipes_stream(&isp->asd);
++	ret = atomisp_create_pipes_stream(&isp->asd);
++	if (ret)
++		goto recovery_failed;
+ 
+ 	/* Invalidate caches. FIXME: should flush only necessary buffers */
+ 	wbinvd();
+ 
+-	if (atomisp_css_start(&isp->asd)) {
+-		dev_warn(isp->dev, "start SP failed, so do not set streaming to be enable!\n");
+-	} else {
+-		spin_lock_irqsave(&isp->lock, flags);
+-		isp->asd.streaming = true;
+-		spin_unlock_irqrestore(&isp->lock, flags);
+-	}
++	ret = atomisp_css_start(&isp->asd);
++	if (ret)
++		goto recovery_failed;
++	css_started = true;
++
++	spin_lock_irqsave(&isp->lock, flags);
++	isp->asd.streaming = true;
++	spin_unlock_irqrestore(&isp->lock, flags);
+ 
+ 	atomisp_csi2_configure(&isp->asd);
+ 
+@@ -931,6 +1013,11 @@ void atomisp_assert_recovery_work(struct work_struct *work)
+ 	if (atomisp_freq_scaling(isp, ATOMISP_DFS_MODE_AUTO, true) < 0)
+ 		dev_dbg(isp->dev, "DFS auto failed while recovering!\n");
+ 
++	/* Match initial STREAMON after power-cycle restores the CSI registers. */
++	ret = atomisp_csi_set_ready(isp, true);
++	if (ret)
++		goto recovery_failed;
++
+ 	/* Dequeueing buffers is not needed, CSS will recycle buffers that it has */
+ 	atomisp_flush_video_pipe(&isp->asd.video_out, VB2_BUF_STATE_ERROR, false);
+ 
+@@ -940,7 +1027,29 @@ void atomisp_assert_recovery_work(struct work_struct *work)
+ 	ret = v4l2_subdev_call(isp->inputs[isp->asd.input_curr].csi_remote_source,
+ 			       video, s_stream, 1);
+ 	if (ret)
+-		dev_err(isp->dev, "Starting sensor stream failed: %d\n", ret);
++		goto recovery_failed;
++	goto out_unlock;
++
++recovery_failed:
++	spin_lock_irqsave(&isp->lock, flags);
++	isp->asd.streaming = false;
++	spin_unlock_irqrestore(&isp->lock, flags);
++	isp->isp_fatal_error = true;
++	/* Reset failure may leave the ISP off: do not access its MMIO then. */
++	if (css_started) {
++		atomisp_css_irq_enable(isp, IA_CSS_IRQ_INFO_CSS_RECEIVER_SOF, false);
++		if (atomisp_csi_set_ready(isp, false))
++			dev_warn(isp->dev, "Disabling CSI after recovery error failed\n");
++		if (atomisp_freq_scaling(isp, ATOMISP_DFS_MODE_LOW, false))
++			dev_warn(isp->dev, "DFS failed after recovery error\n");
++	}
++	/*
++	 * Wake the owner, but retain buffers and the MC pipeline for its VB2
++	 * STREAMOFF/release callback. In particular a failed power-cycle is
++	 * not evidence that the old CSS buffers are safe to return here.
++	 */
++	vb2_queue_error(&isp->asd.video_out.vb_queue);
++	dev_err(isp->dev, "Stream recovery failed, queue stopped: %d\n", ret);
+ 
+ out_unlock:
+ 	mutex_unlock(&isp->mutex);
+@@ -985,7 +1094,9 @@ irqreturn_t atomisp_isr_thread(int irq, void *isp_ptr)
+ 	 * time, instead, dequue one and process one, then another
+ 	 */
+ 	mutex_lock(&isp->mutex);
+-	atomisp_css_isr_thread(isp);
++	/* STREAMOFF may have completed while this IRQ thread waited. */
++	if (isp->asd.streaming)
++		atomisp_css_isr_thread(isp);
+ 	mutex_unlock(&isp->mutex);
+ 
+ 	return IRQ_HANDLED;
+@@ -3549,8 +3660,9 @@ static void atomisp_fill_pix_format(struct v4l2_pix_format *f,
+ 
+ 	f->sizeimage = PAGE_ALIGN(height * bytes);
+ 
+-	if (f->field == V4L2_FIELD_ANY)
+-		f->field = V4L2_FIELD_NONE;
++	/* Capture is progressive and does not negotiate CSC via S/TRY_FMT. */
++	f->field = V4L2_FIELD_NONE;
++	f->flags = 0;
+ 
+ 	/*
+ 	 * FIXME: do we need to set this up differently, depending on the
+@@ -3559,6 +3671,7 @@ static void atomisp_fill_pix_format(struct v4l2_pix_format *f,
+ 	f->colorspace = V4L2_COLORSPACE_REC709;
+ 	f->ycbcr_enc = V4L2_YCBCR_ENC_709;
+ 	f->xfer_func = V4L2_XFER_FUNC_709;
++	f->quantization = V4L2_QUANTIZATION_DEFAULT;
+ }
+ 
+ /* Get sensor padding values for the non padded width x height resolution */
+@@ -3571,6 +3684,8 @@ void atomisp_get_padding(struct atomisp_device *isp, u32 width, u32 height,
+ 	u32 min_pad_w = ISP2400_MIN_PAD_W;
+ 	u32 min_pad_h = ISP2400_MIN_PAD_H;
+ 	struct v4l2_mbus_framefmt *sink;
++	u32 requested_width = width;
++	u64 input_width;
+ 
+ 	if (!input->crop_support) {
+ 		*padding_w = pad_w;
+@@ -3590,6 +3705,23 @@ void atomisp_get_padding(struct atomisp_device *isp, u32 width, u32 height,
+ 	*padding_w = min_t(u32, (native_rect.width - width) & ~1, pad_w);
+ 	*padding_h = min_t(u32, (native_rect.height - height) & ~1, pad_h);
+ 
++	/*
++	 * Mi Pad 2 OV5693 capture needs an input width of at least 36, aligned
++	 * to four. Keep the requested output size and add the extra input pixels
++	 * to the padding. Do not apply this measured constraint to other boards
++	 * or sensors. Retain the original width: the active-array clamp above
++	 * must not change the alignment of requests near the native-array edge.
++	 */
++	if (IS_ISP2401 && input->sensor &&
++	    dmi_match(DMI_SYS_VENDOR, "Xiaomi Inc") &&
++	    dmi_match(DMI_PRODUCT_NAME, "Mipad2") &&
++	    !strncmp(input->sensor->name, "ov5693 ", 7)) {
++		input_width = (u64)requested_width + *padding_w;
++		input_width = ALIGN(max_t(u64, input_width, 36), 4);
++		if (input_width <= (u32)native_rect.width)
++			*padding_w = input_width - requested_width;
++	}
++
+ 	/* The below minimum padding requirements are for BYT / ISP2400 only */
+ 	if (IS_ISP2401)
+ 		return;
+@@ -3761,6 +3893,10 @@ set_fmt:
+ 	if (sd_state)
+ 		v4l2_subdev_unlock_state(sd_state);
+ 
++	/* Do not hide sensor errors behind a successful CSI set_fmt call. */
++	if (ret)
++		return ret;
++
+ 	/* Propagate new fmt to sensor ISP */
+ 	if (ret == 0 && which == V4L2_SUBDEV_FORMAT_ACTIVE && input->sensor_isp) {
+ 		sd_state = v4l2_subdev_lock_and_get_active_state(input->sensor_isp);
+@@ -3784,6 +3920,9 @@ set_fmt:
+ 			v4l2_subdev_unlock_state(sd_state);
+ 	}
+ 
++	if (ret)
++		return ret;
++
+ 	/* Propagate new fmt to CSI port */
+ 	if (ret == 0 && which == V4L2_SUBDEV_FORMAT_ACTIVE) {
+ 		format.pad = CSI2_PAD_SINK;
+@@ -3804,6 +3943,7 @@ int atomisp_try_fmt(struct atomisp_device *isp, struct v4l2_pix_format *f,
+ {
+ 	const struct atomisp_format_bridge *fmt, *snr_fmt;
+ 	struct atomisp_sub_device *asd = &isp->asd;
++	struct atomisp_input_subdev *input = &isp->inputs[asd->input_curr];
+ 	struct v4l2_mbus_framefmt ffmt = { };
+ 	u32 padding_w, padding_h;
+ 	int ret;
+@@ -3827,6 +3967,13 @@ int atomisp_try_fmt(struct atomisp_device *isp, struct v4l2_pix_format *f,
+ 		f->height = min(f->height, 1440U);
+ 	}
+ 
++	/* Bound crop requests before adding padding or aligning sensor sizes. */
++	if (input->crop_support && input->native_rect.width > 0 &&
++	    input->native_rect.height > 0) {
++		f->width = min_t(u32, f->width, input->native_rect.width);
++		f->height = min_t(u32, f->height, input->native_rect.height);
++	}
++
+ 	/*
+ 	 * atomisp_set_fmt() will set the sensor resolution to the requested
+ 	 * resolution + padding. Add padding here and remove it again after
+@@ -3904,19 +4051,14 @@ static inline int atomisp_set_sensor_mipi_to_isp(
+     enum atomisp_input_stream_id stream_id,
+     struct camera_mipi_info *mipi_info)
+ {
+-	struct v4l2_control ctrl;
+ 	struct atomisp_device *isp = asd->isp;
+ 	struct atomisp_input_subdev *input = &isp->inputs[asd->input_curr];
+ 	const struct atomisp_in_fmt_conv *fc;
+-	int mipi_freq = 0;
++	int mipi_freq = atomisp_csi2_get_link_freq(input);
+ 	unsigned int input_format, bayer_order;
+ 	enum atomisp_input_format metadata_format = ATOMISP_INPUT_FORMAT_EMBEDDED;
+ 	u32 mipi_port, metadata_width = 0, metadata_height = 0;
+ 
+-	ctrl.id = V4L2_CID_LINK_FREQ;
+-	if (v4l2_g_ctrl(input->sensor->ctrl_handler, &ctrl) == 0)
+-		mipi_freq = ctrl.value;
+-
+ 	if (asd->stream_env[stream_id].isys_configs == 1) {
+ 		input_format =
+ 		    asd->stream_env[stream_id].isys_info[0].input_format;
+@@ -4357,6 +4499,11 @@ int atomisp_set_fmt(struct video_device *vdev, struct v4l2_format *f)
+ 	if (ret)
+ 		return ret;
+ 
++	/* Firmware lane topology is fixed; check PCI before changing ACTIVE formats. */
++	ret = atomisp_csi_lane_config(isp);
++	if (ret)
++		return ret;
++
+ 	pipe->sh_fmt = format_bridge->sh_fmt;
+ 	pipe->pix.pixelformat = format_bridge->pixelformat;
+ 
+@@ -4388,8 +4535,6 @@ int atomisp_set_fmt(struct video_device *vdev, struct v4l2_format *f)
+ 		return -EINVAL;
+ 	}
+ 
+-	atomisp_csi_lane_config(isp);
+-
+ 	atomisp_check_copy_mode(asd, &f->fmt.pix);
+ 
+ 	isp_sink_crop = *atomisp_subdev_get_rect(&asd->subdev, NULL,
+diff --git a/drivers/staging/media/atomisp/pci/atomisp_cmd.h b/drivers/staging/media/atomisp/pci/atomisp_cmd.h
+index d3d1f2574e77b4ddee3a0bbe43e600a81eb08fe4..c09792ad5a465f1c3cb060c6a5940378d657dad0 100644
+--- a/drivers/staging/media/atomisp/pci/atomisp_cmd.h
++++ b/drivers/staging/media/atomisp/pci/atomisp_cmd.h
+@@ -36,6 +36,7 @@ void dump_sp_dmem(struct atomisp_device *isp, unsigned int addr,
+ 		  unsigned int size);
+ struct camera_mipi_info *atomisp_to_sensor_mipi_info(struct v4l2_subdev *sd);
+ struct atomisp_video_pipe *atomisp_to_video_pipe(struct video_device *dev);
++int atomisp_csi_set_ready(struct atomisp_device *isp, bool enable);
+ int atomisp_reset(struct atomisp_device *isp);
+ int atomisp_buffers_in_css(struct atomisp_video_pipe *pipe);
+ void atomisp_buffer_done(struct ia_css_frame *frame, enum vb2_buffer_state state);
+@@ -45,7 +46,7 @@ void atomisp_clear_css_buffer_counters(struct atomisp_sub_device *asd);
+ 
+ /* Interrupt functions */
+ void atomisp_msi_irq_init(struct atomisp_device *isp);
+-void atomisp_msi_irq_uninit(struct atomisp_device *isp);
++int atomisp_msi_irq_uninit(struct atomisp_device *isp);
+ void atomisp_assert_recovery_work(struct work_struct *work);
+ irqreturn_t atomisp_isr(int irq, void *dev);
+ irqreturn_t atomisp_isr_thread(int irq, void *isp_ptr);
+diff --git a/drivers/staging/media/atomisp/pci/atomisp_common.h b/drivers/staging/media/atomisp/pci/atomisp_common.h
+index a2462fc306fb21870d2f3198439f60a23a068410..49b74c1497939943f9b63bb376341293fc40343d 100644
+--- a/drivers/staging/media/atomisp/pci/atomisp_common.h
++++ b/drivers/staging/media/atomisp/pci/atomisp_common.h
+@@ -33,6 +33,14 @@ extern int pad_h;
+ #define CSS_DTRACE_VERBOSITY_TIMEOUT	9	/* Verbosity on ISP timeout */
+ #define MRFLD_MAX_ZOOM_FACTOR	1024
+ 
++/*
++ * A conservative format supported by both Mi Pad 2 sensors.  Some V4L2
++ * clients request buffers before setting a format; using the old 10000 x
++ * 10000 sentinel made AtomISP select an invalid 1920 x 1944 pipeline.
++ */
++#define ATOMISP_DEFAULT_WIDTH		1280
++#define ATOMISP_DEFAULT_HEIGHT		720
++
+ /* ISP2401 */
+ #define ATOMISP_CSS_ISP_PIPE_VERSION_2_7    1
+ 
+diff --git a/drivers/staging/media/atomisp/pci/atomisp_compat.h b/drivers/staging/media/atomisp/pci/atomisp_compat.h
+index f0704a7e3bff31e1af929e43e46ceb02c92a3208..e35654b6e6355cc34dc6711b4f354340072a3197 100644
+--- a/drivers/staging/media/atomisp/pci/atomisp_compat.h
++++ b/drivers/staging/media/atomisp/pci/atomisp_compat.h
+@@ -206,6 +206,7 @@ int atomisp_create_pipes_stream(struct atomisp_sub_device *asd);
+ void atomisp_destroy_pipes_stream(struct atomisp_sub_device *asd);
+ 
+ void atomisp_css_stop(struct atomisp_sub_device *asd, bool in_reset);
++void atomisp_css_stop_preserve_config(struct atomisp_sub_device *asd);
+ 
+ void atomisp_css_continuous_set_num_raw_frames(
+      struct atomisp_sub_device *asd,
+diff --git a/drivers/staging/media/atomisp/pci/atomisp_compat_css20.c b/drivers/staging/media/atomisp/pci/atomisp_compat_css20.c
+index eacd7ee5c05082002d9e9994609f0cbfef1e674a..a0e98289b6e9433e94ae566c207c2194d46fde30 100644
+--- a/drivers/staging/media/atomisp/pci/atomisp_compat_css20.c
++++ b/drivers/staging/media/atomisp/pci/atomisp_compat_css20.c
+@@ -801,6 +801,9 @@ int atomisp_css_load_firmware(struct atomisp_device *isp)
+ 
+ void atomisp_css_uninit(struct atomisp_device *isp)
+ {
++	/* A failed power-off can be retried without a matching CSS init. */
++	if (!isp->css_initialized)
++		return;
+ 	isp->css_initialized = false;
+ 	ia_css_uninit();
+ }
+@@ -886,8 +889,13 @@ int atomisp_q_video_buffer_to_css(struct atomisp_sub_device *asd,
+ 
+ 	err = ia_css_pipe_enqueue_buffer(
+ 		  stream_env->pipes[css_pipe_id], &css_buf);
+-	if (err)
++	if (err) {
++		dev_err_ratelimited(asd->isp->dev,
++				    "CSS enqueue failed: %d (stream=%d pipe=%d type=%d state=%d)\n",
++				    err, stream_id, css_pipe_id, css_buf_type,
++				    stream_env->stream_state);
+ 		return -EINVAL;
++	}
+ 
+ 	return 0;
+ }
+@@ -1724,18 +1732,10 @@ void atomisp_css_preview_enable_online(struct atomisp_sub_device *asd,
+ 	}
+ }
+ 
+-int atomisp_css_input_configure_port(
+-    struct atomisp_sub_device *asd,
+-    enum mipi_port_id port,
+-    unsigned int num_lanes,
+-    unsigned int timeout,
+-    unsigned int mipi_freq,
+-    enum atomisp_input_format metadata_format,
+-    unsigned int metadata_width,
+-    unsigned int metadata_height)
++static unsigned int atomisp_css_rxcount(unsigned int mipi_freq)
+ {
+-	int i;
+-	struct atomisp_stream_env *stream_env;
++	unsigned int scaled_freq = mipi_freq / 46000;
++
+ 	/*
+ 	 * Calculate rx_count as follows:
+ 	 * Input: mipi_freq                 : CSI-2 bus frequency in Hz
+@@ -1747,16 +1747,35 @@ int atomisp_css_input_configure_port(
+ 	 * The formula below is simplified version of the above with
+ 	 * 10-bit fixed points for improved accuracy.
+ 	 */
+-	const unsigned int rxcount =
+-	    min(((mipi_freq / 46000) - 1280) >> 10, 0xffU) * 0x01010101U;
++	if (!mipi_freq)
++		return IA_CSS_DEFAULT_PORT_RXCOUNT;
++
++	if (scaled_freq < 1280)
++		return 0;
++
++	return min((scaled_freq - 1280) >> 10, 0xffU) * 0x01010101U;
++}
++
++int atomisp_css_input_configure_port(struct atomisp_sub_device *asd,
++				     enum mipi_port_id port,
++				     unsigned int num_lanes,
++				     unsigned int timeout,
++				     unsigned int mipi_freq,
++				     enum atomisp_input_format metadata_format,
++				     unsigned int metadata_width,
++				     unsigned int metadata_height)
++{
++	unsigned int rxcount = atomisp_css_rxcount(mipi_freq);
++	struct atomisp_stream_env *stream_env;
++	int i;
+ 
+ 	for (i = 0; i < ATOMISP_INPUT_STREAM_NUM; i++) {
+ 		stream_env = &asd->stream_env[i];
+ 		stream_env->stream_config.source.port.port = port;
+ 		stream_env->stream_config.source.port.num_lanes = num_lanes;
+ 		stream_env->stream_config.source.port.timeout = timeout;
+-		if (mipi_freq)
+-			stream_env->stream_config.source.port.rxcount = rxcount;
++		/* Do not keep the previous sensor's count if the source changes. */
++		stream_env->stream_config.source.port.rxcount = rxcount;
+ 		stream_env->stream_config.
+ 		metadata_config.data_type = metadata_format;
+ 		stream_env->stream_config.
+@@ -1768,7 +1787,8 @@ int atomisp_css_input_configure_port(
+ 	return 0;
+ }
+ 
+-void atomisp_css_stop(struct atomisp_sub_device *asd, bool in_reset)
++static void atomisp_css_stop_internal(struct atomisp_sub_device *asd,
++				      bool in_reset, bool preserve_pipe_config)
+ {
+ 	unsigned long irqflags;
+ 	unsigned int i;
+@@ -1783,7 +1803,7 @@ void atomisp_css_stop(struct atomisp_sub_device *asd, bool in_reset)
+ 
+ 	ia_css_stop_sp();
+ 
+-	if (!in_reset) {
++	if (!in_reset && !preserve_pipe_config) {
+ 		struct atomisp_stream_env *stream_env;
+ 		int i, j;
+ 
+@@ -1798,6 +1818,10 @@ void atomisp_css_stop(struct atomisp_sub_device *asd, bool in_reset)
+ 			ia_css_stream_config_defaults(
+ 			    &stream_env->stream_config);
+ 		}
++	}
++
++	/* Never retain pointers into the CSS parameters freed below. */
++	if (!in_reset) {
+ 		memset(&asd->params.config, 0, sizeof(asd->params.config));
+ 		asd->params.css_update_params_needed = false;
+ 	}
+@@ -1816,9 +1840,27 @@ void atomisp_css_stop(struct atomisp_sub_device *asd, bool in_reset)
+ 		list_splice_init(&asd->metadata_ready[i], &asd->metadata[i]);
+ 	}
+ 
+-	atomisp_flush_params_queue(&asd->video_out);
+-	atomisp_free_css_parameters(&asd->params.css_param);
+-	memset(&asd->params.css_param, 0, sizeof(asd->params.css_param));
++	/*
++	 * Recovery keeps config's borrowed pointers and requeues frame_params.
++	 * Keep their owning global/pending parameter objects alive as well.
++	 * Ordinary STREAMOFF (including after failed recovery) frees them.
++	 */
++	if (!in_reset) {
++		atomisp_flush_params_queue(&asd->video_out);
++		atomisp_free_css_parameters(&asd->params.css_param);
++		memset(&asd->params.css_param, 0, sizeof(asd->params.css_param));
++	}
++}
++
++void atomisp_css_stop(struct atomisp_sub_device *asd, bool in_reset)
++{
++	atomisp_css_stop_internal(asd, in_reset, false);
++}
++
++/* Keep output geometry for STREAMON with the existing MMAP buffers. */
++void atomisp_css_stop_preserve_config(struct atomisp_sub_device *asd)
++{
++	atomisp_css_stop_internal(asd, false, true);
+ }
+ 
+ void atomisp_css_continuous_set_num_raw_frames(
+@@ -3181,10 +3223,11 @@ int atomisp_css_isr_thread(struct atomisp_device *isp)
+ {
+ 	enum atomisp_input_stream_id stream_id = 0;
+ 	struct atomisp_css_event current_event;
++	int ret;
+ 
+ 	lockdep_assert_held(&isp->mutex);
+ 
+-	while (!ia_css_dequeue_psys_event(&current_event.event)) {
++	while (!(ret = ia_css_dequeue_psys_event(&current_event.event))) {
+ 		if (current_event.event.type ==
+ 		    IA_CSS_EVENT_TYPE_FW_ASSERT) {
+ 			/*
+@@ -3275,6 +3318,12 @@ int atomisp_css_isr_thread(struct atomisp_device *isp)
+ 		}
+ 	}
+ 
++	if (ret == -EPROTO) {
++		dev_err(isp->dev, "ISP returned an invalid PSYS event type\n");
++		queue_work(system_long_wq, &isp->assert_recovery_work);
++		return ret;
++	}
++
+ 	return 0;
+ }
+ 
+diff --git a/drivers/staging/media/atomisp/pci/atomisp_csi2.c b/drivers/staging/media/atomisp/pci/atomisp_csi2.c
+index 71df4ef629c2a386dcf1ee5624387b9ffee92c4c..fe1f67d02875789db0fed6bdfa1c9658f6a5ff31 100644
+--- a/drivers/staging/media/atomisp/pci/atomisp_csi2.c
++++ b/drivers/staging/media/atomisp/pci/atomisp_csi2.c
+@@ -5,6 +5,7 @@
+  * Copyright (c) 2010 Intel Corporation. All Rights Reserved.
+  */
+ 
++#include <media/v4l2-common.h>
+ #include <media/v4l2-event.h>
+ #include <media/v4l2-mediabus.h>
+ #include "atomisp_cmd.h"
+@@ -207,6 +208,33 @@ error:
+ 	return ret;
+ }
+ 
++int atomisp_csi2_get_link_freq(const struct atomisp_input_subdev *input)
++{
++	struct v4l2_subdev *source = input->csi_remote_source;
++	unsigned int pad = input->sensor_isp ? SENSOR_ISP_PAD_SOURCE : 0;
++	s64 freq;
++
++	if (!source || pad >= source->entity.num_pads)
++		return 0;
++
++	/*
++	 * LINK_FREQ is an integer menu, not a frequency-valued G_CTRL.
++	 * Do not estimate from PIXEL_RATE: it can describe sensor array
++	 * timing rather than the rate on this CSI-2 link.
++	 */
++	freq = v4l2_get_link_freq(&source->entity.pads[pad], 0, 0);
++	if (freq == -ENOENT) {
++		struct v4l2_ctrl *ctrl;
++
++		/* Legacy AtomISP sensors such as OV2722 use a scalar in Hz. */
++		ctrl = v4l2_ctrl_find(source->ctrl_handler, V4L2_CID_LINK_FREQ);
++		if (ctrl && ctrl->type == V4L2_CTRL_TYPE_INTEGER)
++			freq = v4l2_ctrl_g_ctrl(ctrl);
++	}
++
++	return freq > 0 && freq <= INT_MAX ? freq : 0;
++}
++
+ static const int LIMIT_SHIFT = 6;	/* Limit numeric range into 31 bits */
+ 
+ static int
+@@ -223,7 +251,7 @@ atomisp_csi2_configure_calc(const short int coeffs[2], int mipi_freq, int def)
+ 	r /= mipi_freq >> LIMIT_SHIFT;
+ 	r += accinv * coeffs[0];
+ 
+-	return r;
++	return max(r, 0);
+ }
+ 
+ static void atomisp_csi2_configure_isp2401(struct atomisp_sub_device *asd)
+@@ -289,18 +317,14 @@ static void atomisp_csi2_configure_isp2401(struct atomisp_sub_device *asd)
+ 	int dat_termen;
+ 	int dat_settle;
+ 
+-	struct v4l2_control ctrl;
+ 	struct atomisp_device *isp = asd->isp;
+-	int mipi_freq = 0;
++	struct atomisp_input_subdev *input = &isp->inputs[asd->input_curr];
++	int mipi_freq;
+ 	enum atomisp_camera_port port;
+ 	int n;
+ 
+-	port = isp->inputs[asd->input_curr].port;
+-
+-	ctrl.id = V4L2_CID_LINK_FREQ;
+-	if (v4l2_g_ctrl
+-	    (isp->inputs[asd->input_curr].sensor->ctrl_handler, &ctrl) == 0)
+-		mipi_freq = ctrl.value;
++	port = input->port;
++	mipi_freq = atomisp_csi2_get_link_freq(input);
+ 
+ 	clk_termen = atomisp_csi2_configure_calc(coeff_clk_termen, mipi_freq,
+ 						 TERMEN_DEFAULT);
+@@ -311,6 +335,9 @@ static void atomisp_csi2_configure_isp2401(struct atomisp_sub_device *asd)
+ 	dat_settle = atomisp_csi2_configure_calc(coeff_dat_settle, mipi_freq,
+ 						 SETTLE_DEFAULT);
+ 
++	dev_dbg(isp->dev, "CSI-2 port %u: link %d Hz, clock settle %d, data settle %d\n",
++		port, mipi_freq, clk_settle, dat_settle);
++
+ 	for (n = 0; n < csi2_port_lanes[port] + 1; n++) {
+ 		hrt_address base = csi2_port_base[port] + csi2_lane_base[n];
+ 
+diff --git a/drivers/staging/media/atomisp/pci/atomisp_csi2.h b/drivers/staging/media/atomisp/pci/atomisp_csi2.h
+index ec762f8fb9222ff7d7b520cfbfc010e4ba561689..3e24b3f6f94f54dd1315baffb80e55b4533e1e9b 100644
+--- a/drivers/staging/media/atomisp/pci/atomisp_csi2.h
++++ b/drivers/staging/media/atomisp/pci/atomisp_csi2.h
+@@ -22,6 +22,7 @@
+ struct v4l2_device;
+ 
+ struct atomisp_device;
++struct atomisp_input_subdev;
+ struct atomisp_sub_device;
+ 
+ struct atomisp_mipi_csi2_device {
+@@ -46,6 +47,7 @@ int atomisp_mipi_csi2_register_entities(struct atomisp_mipi_csi2_device *csi2,
+ int atomisp_csi2_bridge_init(struct atomisp_device *isp);
+ int atomisp_csi2_bridge_parse_firmware(struct atomisp_device *isp);
+ 
++int atomisp_csi2_get_link_freq(const struct atomisp_input_subdev *input);
+ void atomisp_csi2_configure(struct atomisp_sub_device *asd);
+ 
+ #endif /* __ATOMISP_CSI2_H__ */
+diff --git a/drivers/staging/media/atomisp/pci/atomisp_csi2_bridge.c b/drivers/staging/media/atomisp/pci/atomisp_csi2_bridge.c
+index cca91c6d71a596594425a6401292a82bb4f8db12..8e7d003fb0bdfddbaef73f1fa42f362af12563dc 100644
+--- a/drivers/staging/media/atomisp/pci/atomisp_csi2_bridge.c
++++ b/drivers/staging/media/atomisp/pci/atomisp_csi2_bridge.c
+@@ -79,6 +79,7 @@ static struct gmin_cfg_var xiaomi_mipad2_vars[] = {
+ 	{ "INT33BE:00", "CsiPort", "0" },
+ 	/* _DSM contains the wrong CsiLanes for the back facing T4KA3 sensor */
+ 	{ "XMCC0003:00", "CsiLanes", "4" },
++	{ "TOSB0001:01", "CsiLanes", "4" },
+ 	{}
+ };
+ 
+@@ -354,6 +355,9 @@ static char *atomisp_csi2_get_vcm_type(struct acpi_device *adev)
+ }
+ 
+ static const struct acpi_device_id atomisp_sensor_configs[] = {
++	/* Mi Pad 2 rear T4KA3: four CSI-2 lanes and an on-module DW9761 VCM. */
++	ATOMISP_SENSOR_CONFIG("TOSB0001", 4, true),
++	ATOMISP_SENSOR_CONFIG("XMCC0003", 4, true),
+ 	/*
+ 	 * FIXME ov5693 modules have a VCM, but for unknown reasons
+ 	 * the sensor fails to start streaming when instantiating
+@@ -363,6 +367,13 @@ static const struct acpi_device_id atomisp_sensor_configs[] = {
+ 	{}
+ };
+ 
++static bool atomisp_csi2_is_mipad2_t4ka3(struct acpi_device *adev)
++{
++	const char *hid = acpi_device_hid(adev);
++
++	return !strcmp(hid, "XMCC0003") || !strcmp(hid, "TOSB0001");
++}
++
+ static int atomisp_csi2_parse_sensor_fwnode(struct acpi_device *adev,
+ 					    struct ipu_sensor *sensor)
+ {
+@@ -400,6 +411,9 @@ static int atomisp_csi2_parse_sensor_fwnode(struct acpi_device *adev,
+ 	}
+ 
+ 	sensor->lanes = gmin_cfg_get_int(adev, "CsiLanes", lanes);
++	/* The Mi Pad 2 _DSM reports zero for the rear sensor. */
++	if (atomisp_csi2_is_mipad2_t4ka3(adev))
++		sensor->lanes = 4;
+ 	if (sensor->lanes > IPU_MAX_LANES) {
+ 		acpi_handle_err(adev->handle, "%s: Invalid lane-count: %d\n",
+ 				dev_name(&adev->dev), sensor->lanes);
+@@ -411,12 +425,18 @@ static int atomisp_csi2_parse_sensor_fwnode(struct acpi_device *adev,
+ 		return ret;
+ 
+ 	sensor->mclkspeed = PMC_CLK_RATE_19_2MHZ;
+-	sensor->rotation = 0;
++	/* The rear module is mounted clockwise relative to the display. */
++	sensor->rotation = atomisp_csi2_is_mipad2_t4ka3(adev) ? 270 : 0;
+ 	sensor->orientation = (sensor->link == 1) ?
+ 		V4L2_FWNODE_ORIENTATION_BACK : V4L2_FWNODE_ORIENTATION_FRONT;
+ 
+-	if (vcm)
+-		sensor->vcm_type = atomisp_csi2_get_vcm_type(adev);
++	if (vcm) {
++		/* Mi Pad 2 firmware has no usable VCM DSM; use the known part. */
++		if (atomisp_csi2_is_mipad2_t4ka3(adev))
++			sensor->vcm_type = "dw9761";
++		else
++			sensor->vcm_type = atomisp_csi2_get_vcm_type(adev);
++	}
+ 
+ 	return 0;
+ }
+@@ -531,6 +551,12 @@ int atomisp_csi2_bridge_parse_firmware(struct atomisp_device *isp)
+ 		}
+ 
+ 		mipi_port = atomisp_port_to_mipi_port(isp, vep.base.port);
++		/* Mi Pad 2 rear XMCC0003 endpoint has no lane property in ACPI. */
++		if (!vep.bus.mipi_csi2.num_data_lanes &&
++		    vep.base.port == 1 &&
++		    dmi_match(DMI_SYS_VENDOR, "Xiaomi Inc") &&
++		    dmi_match(DMI_PRODUCT_NAME, "Mipad2"))
++			vep.bus.mipi_csi2.num_data_lanes = 4;
+ 		isp->sensor_lanes[mipi_port] = vep.bus.mipi_csi2.num_data_lanes;
+ 
+ 		s_asd = v4l2_async_nf_add_fwnode_remote(&isp->notifier, ep,
+diff --git a/drivers/staging/media/atomisp/pci/atomisp_fops.c b/drivers/staging/media/atomisp/pci/atomisp_fops.c
+index c7aef066f209d41c5350dd3cc74ee2273ae6acc8..f733ecf21e5ba2d10caf299e28a5458e651ee175 100644
+--- a/drivers/staging/media/atomisp/pci/atomisp_fops.c
++++ b/drivers/staging/media/atomisp/pci/atomisp_fops.c
+@@ -31,6 +31,66 @@
+ /*
+  * Videobuf2 ops
+  */
++/* Rebuild CSS after STREAMOFF without resetting userspace sensor timing. */
++static int atomisp_queue_reconfigure(struct atomisp_video_pipe *pipe)
++{
++	struct atomisp_sub_device *asd = pipe->asd;
++	struct v4l2_subdev *sensor = asd->isp->inputs[asd->input_curr].sensor;
++	struct v4l2_subdev_frame_interval interval = {
++		.which = V4L2_SUBDEV_FORMAT_ACTIVE,
++	};
++	struct v4l2_format f = {
++		.type = V4L2_BUF_TYPE_VIDEO_CAPTURE,
++		.fmt.pix = pipe->pix,
++	};
++	struct v4l2_ctrl *exposure = NULL;
++	int exposure_value = 0;
++	bool have_interval = false;
++	int ret, restore_ret;
++
++	lockdep_assert_held(&asd->isp->mutex);
++
++	/* Use defaults only before any valid video format has been selected. */
++	if (!f.fmt.pix.width || !f.fmt.pix.height || !f.fmt.pix.pixelformat) {
++		f.fmt.pix.pixelformat = V4L2_PIX_FMT_YUV420;
++		f.fmt.pix.width = ATOMISP_DEFAULT_WIDTH;
++		f.fmt.pix.height = ATOMISP_DEFAULT_HEIGHT;
++	}
++
++	if (v4l2_subdev_has_op(sensor, pad, get_frame_interval) &&
++	    v4l2_subdev_has_op(sensor, pad, set_frame_interval)) {
++		ret = v4l2_subdev_call_state_active(sensor, pad,
++						    get_frame_interval, &interval);
++		if (ret && ret != -ENOIOCTLCMD && ret != -EOPNOTSUPP)
++			return ret;
++		have_interval = !ret && interval.interval.numerator &&
++				interval.interval.denominator;
++	}
++
++	/* S_FMT's default VBLANK may clamp exposure before timing is restored. */
++	if (have_interval && sensor->ctrl_handler) {
++		exposure = v4l2_ctrl_find(sensor->ctrl_handler, V4L2_CID_EXPOSURE);
++		if (exposure)
++			exposure_value = v4l2_ctrl_g_ctrl(exposure);
++	}
++
++	ret = atomisp_set_fmt(&pipe->vdev, &f);
++	if (have_interval) {
++		restore_ret = v4l2_subdev_call_state_active(sensor, pad,
++							    set_frame_interval, &interval);
++		if (!ret)
++			ret = restore_ret;
++		if (!restore_ret && exposure) {
++			restore_ret = v4l2_ctrl_s_ctrl(exposure, exposure_value);
++			if (!ret)
++				ret = restore_ret;
++		}
++	}
++
++	/* Never silently allocate buffers with a failed timing restoration. */
++	return ret;
++}
++
+ static int atomisp_queue_setup(struct vb2_queue *vq,
+ 			       unsigned int *nbuffers, unsigned int *nplanes,
+ 			       unsigned int sizes[], struct device *alloc_devs[])
+@@ -41,18 +101,13 @@ static int atomisp_queue_setup(struct vb2_queue *vq,
+ 	mutex_lock(&pipe->asd->isp->mutex); /* for get_css_frame_info() / set_fmt() */
+ 
+ 	/*
+-	 * When VIDIOC_S_FMT has not been called before VIDIOC_REQBUFS, then
+-	 * this will fail. Call atomisp_set_fmt() ourselves and try again.
++	 * When S_FMT has not been called, or STREAMOFF cleared CSS configs,
++	 * rebuild the pipeline and retry. Preserve the selected output format
++	 * and timing instead of silently reverting to defaults on takeover.
+ 	 */
+ 	ret = atomisp_get_css_frame_info(pipe->asd, &pipe->frame_info);
+ 	if (ret) {
+-		struct v4l2_format f = {
+-			.fmt.pix.pixelformat = V4L2_PIX_FMT_YUV420,
+-			.fmt.pix.width = 10000,
+-			.fmt.pix.height = 10000,
+-		};
+-
+-		ret = atomisp_set_fmt(&pipe->vdev, &f);
++		ret = atomisp_queue_reconfigure(pipe);
+ 		if (ret)
+ 			goto out;
+ 
+@@ -61,10 +116,18 @@ static int atomisp_queue_setup(struct vb2_queue *vq,
+ 			goto out;
+ 	}
+ 
+-	atomisp_alloc_css_stat_bufs(pipe->asd, ATOMISP_INPUT_STREAM_GENERAL);
++	if (*nplanes) {
++		/* CREATE_BUFS supplies plane count/sizes; never shrink them. */
++		if (*nplanes != 1 || sizes[0] < pipe->pix.sizeimage) {
++			ret = -EINVAL;
++			goto out;
++		}
++	} else {
++		*nplanes = 1;
++		sizes[0] = PAGE_ALIGN(pipe->pix.sizeimage);
++	}
+ 
+-	*nplanes = 1;
+-	sizes[0] = PAGE_ALIGN(pipe->pix.sizeimage);
++	ret = atomisp_alloc_css_stat_bufs(pipe->asd, ATOMISP_INPUT_STREAM_GENERAL);
+ 
+ out:
+ 	mutex_unlock(&pipe->asd->isp->mutex);
+@@ -467,6 +530,21 @@ static void atomisp_subdev_init_struct(struct atomisp_sub_device *asd)
+ /*
+  * file operation functions
+  */
++static int atomisp_fh_open(struct file *file)
++{
++	struct atomisp_fh *fh;
++
++	fh = kzalloc(sizeof(*fh), GFP_KERNEL);
++	if (!fh)
++		return -ENOMEM;
++
++	spin_lock_init(&fh->metadata_lock);
++	v4l2_fh_init(&fh->fh, video_devdata(file));
++	file->private_data = &fh->fh;
++	v4l2_fh_add(&fh->fh, file);
++	return 0;
++}
++
+ static int atomisp_open(struct file *file)
+ {
+ 	struct video_device *vdev = video_devdata(file);
+@@ -477,7 +555,7 @@ static int atomisp_open(struct file *file)
+ 
+ 	dev_dbg(isp->dev, "open device %s\n", vdev->name);
+ 
+-	ret = v4l2_fh_open(file);
++	ret = atomisp_fh_open(file);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -489,14 +567,9 @@ static int atomisp_open(struct file *file)
+ 		goto error;
+ 	}
+ 
+-	/*
+-	 * atomisp does not allow multiple open
+-	 */
+-	if (pipe->users) {
+-		dev_dbg(isp->dev, "video node already opened\n");
+-		ret = -EBUSY;
+-		goto error;
+-	}
++	/* Only the first file handle powers and initializes the shared ISP. */
++	if (pipe->users)
++		goto out;
+ 
+ 	/* runtime power management, turn on ISP */
+ 	ret = pm_runtime_resume_and_get(vdev->v4l2_dev->dev);
+@@ -505,9 +578,20 @@ static int atomisp_open(struct file *file)
+ 		goto error;
+ 	}
+ 
++	/* A failed last suspend may have left an active, quarantined ISP. */
++	if (isp->isp_fatal_error) {
++		ret = atomisp_reset(isp);
++		if (ret) {
++			if (pm_runtime_put_sync(vdev->v4l2_dev->dev) < 0)
++				dev_err(isp->dev, "Failed to power off quarantined ISP\n");
++			goto error;
++		}
++	}
++
+ 	atomisp_dev_init_struct(isp);
+ 	atomisp_subdev_init_struct(asd);
+ 
++out:
+ 	pipe->users++;
+ 	mutex_unlock(&isp->mutex);
+ 	return 0;
+@@ -524,9 +608,6 @@ static int atomisp_release(struct file *file)
+ 	struct atomisp_device *isp = video_get_drvdata(vdev);
+ 	struct atomisp_video_pipe *pipe = atomisp_to_video_pipe(vdev);
+ 	struct atomisp_sub_device *asd = pipe->asd;
+-	struct v4l2_subdev_fh fh;
+-
+-	v4l2_fh_init(&fh.vfh, vdev);
+ 
+ 	dev_dbg(isp->dev, "release device %s\n", vdev->name);
+ 
+@@ -535,7 +616,13 @@ static int atomisp_release(struct file *file)
+ 
+ 	mutex_lock(&isp->mutex);
+ 
+-	pipe->users--;
++	/*
++	 * vb2_fop_release() stops/releases only the closing queue owner (or an
++	 * unowned queue). Keep shared sensor/CSS state and the runtime-PM
++	 * reference alive while other file handles can still use this node.
++	 */
++	if (--pipe->users)
++		goto out;
+ 
+ 	atomisp_css_free_stat_buffers(asd);
+ 	atomisp_free_internal_buffers(asd);
+@@ -544,9 +631,12 @@ static int atomisp_release(struct file *file)
+ 
+ 	atomisp_destroy_pipes_stream(asd);
+ 
+-	if (pm_runtime_put_sync(vdev->v4l2_dev->dev) < 0)
++	if (pm_runtime_put_sync(vdev->v4l2_dev->dev) < 0) {
++		isp->isp_fatal_error = true;
+ 		dev_err(isp->dev, "Failed to power off device\n");
++	}
+ 
++out:
+ 	mutex_unlock(&isp->mutex);
+ 	return 0;
+ }
+diff --git a/drivers/staging/media/atomisp/pci/atomisp_fops.h b/drivers/staging/media/atomisp/pci/atomisp_fops.h
+index a5c84029b025dc6f17465716ba1d0b3972a67a90..0151fa372a704ad385e67cbb1e9a56bc5679bb47 100644
+--- a/drivers/staging/media/atomisp/pci/atomisp_fops.h
++++ b/drivers/staging/media/atomisp/pci/atomisp_fops.h
+@@ -11,6 +11,25 @@
+ #define	__ATOMISP_FOPS_H__
+ #include "atomisp_subdev.h"
+ 
++struct atomisp_metadata_record {
++	struct atomisp_frame_metadata frame;
++	bool valid;
++};
++
++struct atomisp_fh {
++	/* Must be first: v4l2_fh_release() frees this allocation. */
++	struct v4l2_fh fh;
++	/* Protect the per-handle snapshot, without taking the queue/ISP locks. */
++	spinlock_t metadata_lock;
++	u32 metadata_mode;
++	struct atomisp_metadata_record metadata[VIDEO_MAX_FRAME];
++};
++
++static inline struct atomisp_fh *atomisp_to_fh(void *fh)
++{
++	return container_of(fh, struct atomisp_fh, fh);
++}
++
+ /*
+  * Memory help functions for image frame and private parameters
+  */
+diff --git a/drivers/staging/media/atomisp/pci/atomisp_ioctl.c b/drivers/staging/media/atomisp/pci/atomisp_ioctl.c
+index 50366bf10f327f87075810ca888d2f2c9451fef0..9564fdeebab90fbaf1dad67c2a8f3cab9d5e332f 100644
+--- a/drivers/staging/media/atomisp/pci/atomisp_ioctl.c
++++ b/drivers/staging/media/atomisp/pci/atomisp_ioctl.c
+@@ -8,7 +8,9 @@
+  */
+ 
+ #include <linux/delay.h>
++#include <linux/module.h>
+ #include <linux/pci.h>
++#include <linux/slab.h>
+ 
+ #include <media/v4l2-ioctl.h>
+ #include <media/v4l2-event.h>
+@@ -31,46 +33,30 @@ static const char *DRIVER = "atomisp";	/* max size 15 */
+ static const char *CARD = "ATOM ISP";	/* max size 31 */
+ 
+ /*
+- * FIXME: ISP should not know beforehand all CIDs supported by sensor.
+- * Instead, it needs to propagate to sensor unknown CIDs.
++ * Old GStreamer stepwise probes can omit otherwise valid rates. Keep the
++ * legacy ioctl result until userspace is ready to consume the exact range.
+  */
+-static struct v4l2_query_ext_ctrl ci_v4l2_controls[] = {
+-	{
+-		.id = V4L2_CID_AUTO_WHITE_BALANCE,
+-		.type = V4L2_CTRL_TYPE_BOOLEAN,
+-		.name = "Automatic White Balance",
+-		.minimum = 0,
+-		.maximum = 1,
+-		.step = 1,
+-		.default_value = 0,
+-	},
+-	{
+-		.id = V4L2_CID_RED_BALANCE,
+-		.type = V4L2_CTRL_TYPE_INTEGER,
+-		.name = "Red Balance",
+-		.minimum = 0x00,
+-		.maximum = 0xff,
+-		.step = 1,
+-		.default_value = 0x00,
+-	},
+-	{
+-		.id = V4L2_CID_BLUE_BALANCE,
+-		.type = V4L2_CTRL_TYPE_INTEGER,
+-		.name = "Blue Balance",
+-		.minimum = 0x00,
+-		.maximum = 0xff,
+-		.step = 1,
+-		.default_value = 0x00,
+-	},
+-	{
+-		.id = V4L2_CID_GAMMA,
+-		.type = V4L2_CTRL_TYPE_INTEGER,
+-		.name = "Gamma",
+-		.minimum = 0x00,
+-		.maximum = 0xff,
+-		.step = 1,
+-		.default_value = 0x00,
+-	},
++static bool stepwise_frame_intervals;
++module_param(stepwise_frame_intervals, bool, 0644);
++MODULE_PARM_DESC(stepwise_frame_intervals,
++		 "Expose line-quantized sensor frame intervals (default: false)");
++
++/*
++ * Only forward scalar controls with established capture-node semantics.
++ * The selected sensor supplies the range, units, defaults and current value.
++ */
++static const u32 atomisp_sensor_ctrl_ids[] = {
++	V4L2_CID_AUTO_WHITE_BALANCE,
++	V4L2_CID_RED_BALANCE,
++	V4L2_CID_BLUE_BALANCE,
++	V4L2_CID_EXPOSURE,
++	V4L2_CID_GAMMA,
++	V4L2_CID_CAMERA_ORIENTATION,
++	V4L2_CID_CAMERA_SENSOR_ROTATION,
++	V4L2_CID_ANALOGUE_GAIN,
++};
++
++static const struct v4l2_query_ext_ctrl ci_v4l2_controls[] = {
+ 	{
+ 		.id = V4L2_CID_COLORFX,
+ 		.type = V4L2_CTRL_TYPE_INTEGER,
+@@ -139,7 +125,10 @@ static struct v4l2_query_ext_ctrl ci_v4l2_controls[] = {
+ static const u32 ctrls_num = ARRAY_SIZE(ci_v4l2_controls);
+ 
+ /*
+- * supported V4L2 fmts and resolutions
++ * Supported V4L2 capture formats.
++ *
++ * CSS YUV444 has three 8-bit component planes; do not advertise it under
++ * V4L2's Y444 fourcc, which denotes a packed 16-bit format.
+  */
+ const struct atomisp_format_bridge atomisp_output_fmts[] = {
+ 	{
+@@ -163,12 +152,6 @@ const struct atomisp_format_bridge atomisp_output_fmts[] = {
+ 		.sh_fmt = IA_CSS_FRAME_FORMAT_YUV422,
+ 		.description = "YUV422, planar",
+ 		.planar = true
+-	}, {
+-		.pixelformat = V4L2_PIX_FMT_YUV444,
+-		.depth = 24,
+-		.mbus_code = V4L2_MBUS_FMT_CUSTOM_YUV444,
+-		.sh_fmt = IA_CSS_FRAME_FORMAT_YUV444,
+-		.description = "YUV444"
+ 	}, {
+ 		.pixelformat = V4L2_PIX_FMT_NV12,
+ 		.depth = 12,
+@@ -395,7 +378,6 @@ static int atomisp_enum_input(struct file *file, void *fh,
+ 
+ 	input->type = V4L2_INPUT_TYPE_CAMERA;
+ 	input->index = index;
+-	input->reserved[1] = isp->inputs[index].port;
+ 
+ 	return 0;
+ }
+@@ -447,81 +429,47 @@ static int atomisp_s_input(struct file *file, void *fh, unsigned int input)
+ 	return ret;
+ }
+ 
+-/*
+- * With crop any framesize <= sensor-size can be made, give
+- * userspace a list of sizes to choice from.
+- */
+-static int atomisp_enum_framesizes_crop_inner(struct atomisp_device *isp,
+-					      struct v4l2_frmsizeenum *fsize,
+-					      const struct v4l2_rect *active,
+-					      const struct v4l2_rect *native,
+-					      int *valid_sizes)
+-{
+-	static const struct v4l2_frmsize_discrete frame_sizes[] = {
+-		{ 1920, 1440 },
+-		{ 1920, 1200 },
+-		{ 1920, 1080 },
+-		{ 1600, 1200 },
+-		{ 1600, 1080 },
+-		{ 1600,  900 },
+-		{ 1440, 1080 },
+-		{ 1280,  960 },
+-		{ 1280,  720 },
+-		{  800,  600 },
+-		{  640,  480 },
+-	};
+-	u32 padding_w, padding_h;
+-	int i;
+-
+-	for (i = 0; i < ARRAY_SIZE(frame_sizes); i++) {
+-		atomisp_get_padding(isp, frame_sizes[i].width, frame_sizes[i].height,
+-				    &padding_w, &padding_h);
+-
+-		if ((frame_sizes[i].width + padding_w) > native->width ||
+-		    (frame_sizes[i].height + padding_h) > native->height)
+-			continue;
+-
+-		/*
+-		 * Skip sizes where width and height are less then 5/8th of the
+-		 * sensor size to avoid sizes with a too small field of view.
+-		 */
+-		if (frame_sizes[i].width < (active->width * 5 / 8) &&
+-		    frame_sizes[i].height < (active->height * 5 / 8))
+-			continue;
+-
+-		if (*valid_sizes == fsize->index) {
+-			fsize->type = V4L2_FRMSIZE_TYPE_DISCRETE;
+-			fsize->discrete = frame_sizes[i];
+-			return 0;
+-		}
+-
+-		(*valid_sizes)++;
+-	}
+-
+-	return -EINVAL;
+-}
+-
++/* Cropping supports step-aligned sizes, not just a list of preferred modes. */
+ static int atomisp_enum_framesizes_crop(struct atomisp_device *isp,
+ 					struct v4l2_frmsizeenum *fsize)
+ {
+ 	struct atomisp_input_subdev *input = &isp->inputs[isp->asd.input_curr];
+-	struct v4l2_rect active = input->active_rect;
+-	struct v4l2_rect native = input->native_rect;
+-	int ret, valid_sizes = 0;
++	struct v4l2_pix_format min_fmt = {
++		.width = ATOM_ISP_MIN_WIDTH,
++		.height = ATOM_ISP_MIN_HEIGHT,
++		.pixelformat = fsize->pixel_format,
++	};
++	struct v4l2_pix_format max_fmt = {
++		.width = input->native_rect.width,
++		.height = input->native_rect.height,
++		.pixelformat = fsize->pixel_format,
++	};
++	int ret;
+ 
+-	ret = atomisp_enum_framesizes_crop_inner(isp, fsize, &active, &native, &valid_sizes);
+-	if (ret == 0)
+-		return 0;
++	if (fsize->index || input->native_rect.width <= 0 ||
++	    input->native_rect.height <= 0)
++		return -EINVAL;
++
++	/* Use TRY state only; enumeration must not change the active sensor. */
++	ret = atomisp_try_fmt(isp, &min_fmt, NULL, NULL);
++	if (ret)
++		return ret;
++	ret = atomisp_try_fmt(isp, &max_fmt, NULL, NULL);
++	if (ret)
++		return ret;
+ 
+-	if (!input->binning_support)
++	if (min_fmt.width > max_fmt.width || min_fmt.height > max_fmt.height)
+ 		return -EINVAL;
+ 
+-	active.width /= 2;
+-	active.height /= 2;
+-	native.width /= 2;
+-	native.height /= 2;
++	fsize->type = V4L2_FRMSIZE_TYPE_STEPWISE;
++	fsize->stepwise.min_width = min_fmt.width;
++	fsize->stepwise.max_width = max_fmt.width;
++	fsize->stepwise.step_width = ATOM_ISP_STEP_WIDTH;
++	fsize->stepwise.min_height = min_fmt.height;
++	fsize->stepwise.max_height = max_fmt.height;
++	fsize->stepwise.step_height = ATOM_ISP_STEP_HEIGHT;
+ 
+-	return atomisp_enum_framesizes_crop_inner(isp, fsize, &active, &native, &valid_sizes);
++	return 0;
+ }
+ 
+ static int atomisp_enum_framesizes(struct file *file, void *priv,
+@@ -539,6 +487,13 @@ static int atomisp_enum_framesizes(struct file *file, void *priv,
+ 	struct v4l2_subdev_state *act_sd_state;
+ 	int ret;
+ 
++	/* ENUM_FRAMESIZES must reject formats not advertised by ENUM_FMT. */
++	const struct atomisp_format_bridge *format =
++		atomisp_get_format_bridge(fsize->pixel_format);
++
++	if (!format || format->sh_fmt == IA_CSS_FRAME_FORMAT_RAW)
++		return -EINVAL;
++
+ 	if (!input->sensor)
+ 		return -EINVAL;
+ 
+@@ -560,6 +515,52 @@ static int atomisp_enum_framesizes(struct file *file, void *priv,
+ 	return 0;
+ }
+ 
++static int atomisp_enum_stepwise_frameintervals(struct atomisp_device *isp,
++						struct atomisp_input_subdev *input,
++						struct v4l2_frmivalenum *fival)
++{
++	struct v4l2_subdev_state *state = input->try_sd_state;
++	struct v4l2_pix_format pix = {
++		.width = fival->width,
++		.height = fival->height,
++		.pixelformat = fival->pixel_format,
++	};
++	int ret;
++
++	if (fival->index || !state || !pix.width || !pix.height)
++		return -EINVAL;
++
++	/* TRY branches do not power the sensor or change its ACTIVE state. */
++	ret = atomisp_try_fmt(isp, &pix, NULL, NULL);
++	if (ret)
++		return ret;
++	if (pix.pixelformat != fival->pixel_format || pix.width != fival->width ||
++	    pix.height != fival->height)
++		return -EINVAL;
++
++	/* vdev.lock serializes TRY state reuse across video-node ioctls. */
++	v4l2_subdev_lock_state(state);
++	ret = v4l2_subdev_call(input->sensor, pad, get_frame_interval_range,
++			       state, 0, 0, &fival->stepwise);
++	v4l2_subdev_unlock_state(state);
++	if (ret)
++		return ret;
++
++	fival->type = V4L2_FRMIVAL_TYPE_STEPWISE;
++	return 0;
++}
++
++static bool atomisp_stepwise_frame_intervals_enabled(void)
++{
++	bool enabled;
++
++	kernel_param_lock(THIS_MODULE);
++	enabled = stepwise_frame_intervals;
++	kernel_param_unlock(THIS_MODULE);
++
++	return enabled;
++}
++
+ static int atomisp_enum_frameintervals(struct file *file, void *priv,
+ 				       struct v4l2_frmivalenum *fival)
+ {
+@@ -580,6 +581,13 @@ static int atomisp_enum_frameintervals(struct file *file, void *priv,
+ 	if (!input->sensor)
+ 		return -EINVAL;
+ 
++	if (v4l2_subdev_has_op(input->sensor, pad, get_frame_interval_range)) {
++		if (!atomisp_stepwise_frame_intervals_enabled())
++			return -ENOTTY;
++
++		return atomisp_enum_stepwise_frameintervals(isp, input, fival);
++	}
++
+ 	act_sd_state = v4l2_subdev_lock_and_get_active_state(input->sensor);
+ 	ret = v4l2_subdev_call(input->sensor, pad, enum_frame_interval,
+ 			       act_sd_state, &fie);
+@@ -672,8 +680,8 @@ static int atomisp_g_fmt_cap(struct file *file, void *fh,
+ 		return 0;
+ 
+ 	f->fmt.pix.pixelformat = V4L2_PIX_FMT_YUV420;
+-	f->fmt.pix.width = 10000;
+-	f->fmt.pix.height = 10000;
++	f->fmt.pix.width = ATOMISP_DEFAULT_WIDTH;
++	f->fmt.pix.height = ATOMISP_DEFAULT_HEIGHT;
+ 
+ 	return atomisp_try_fmt_cap(file, fh, f);
+ }
+@@ -779,43 +787,57 @@ error:
+ }
+ 
+ /*
+- * FIXME the abuse of buf->reserved2 in the qbuf and dqbuf wrappers comes from
+- * the original atomisp buffer handling and should be replaced with proper V4L2
+- * per frame parameters use.
++ * V4L2 passes NULL as the callback private argument. Derive per-file state
++ * from file->private_data, just like the VB2 queue ownership helpers do.
+  *
+- * Once this is fixed these wrappers can be removed, replacing them with direct
+- * calls to vb2_ioctl_[d]qbuf().
++ * Standard handles leave VB2's reserved fields intact. Legacy clients may
++ * explicitly select the old raw exp_id layout, or Android's exp_id << 16
++ * layout, before allocating buffers. Modern 3A clients use the typed query.
+  */
+ static int atomisp_qbuf_wrapper(struct file *file, void *fh, struct v4l2_buffer *buf)
+ {
+ 	struct video_device *vdev = video_devdata(file);
+-	struct atomisp_device *isp = video_get_drvdata(vdev);
+ 	struct atomisp_video_pipe *pipe = atomisp_to_video_pipe(vdev);
++	struct atomisp_fh *afh = atomisp_to_fh(file->private_data);
++	unsigned long flags;
++	u32 old_config;
++	int ret;
+ 
+-	if (buf->index >= vb2_get_num_buffers(vdev->queue))
++	if (vb2_queue_is_busy(vdev->queue, file))
++		return -EBUSY;
++	if (buf->index >= vb2_get_num_buffers(vdev->queue) ||
++	    buf->index >= VIDEO_MAX_FRAME)
+ 		return -EINVAL;
+ 
+-	if (buf->reserved2 & ATOMISP_BUFFER_HAS_PER_FRAME_SETTING) {
+-		/* this buffer will have a per-frame parameter */
++	old_config = pipe->frame_request_config_id[buf->index];
++	if (afh->metadata_mode != ATOMISP_BUFFER_METADATA_STANDARD &&
++	    (buf->reserved2 & ATOMISP_BUFFER_HAS_PER_FRAME_SETTING))
+ 		pipe->frame_request_config_id[buf->index] = buf->reserved2 &
+ 			~ATOMISP_BUFFER_HAS_PER_FRAME_SETTING;
+-		dev_dbg(isp->dev,
+-			"This buffer requires per_frame setting which has isp_config_id %d\n",
+-			pipe->frame_request_config_id[buf->index]);
+-	} else {
++	else
+ 		pipe->frame_request_config_id[buf->index] = 0;
++
++	ret = vb2_ioctl_qbuf(file, fh, buf);
++	if (ret) {
++		pipe->frame_request_config_id[buf->index] = old_config;
++		return ret;
+ 	}
+ 
+-	return vb2_ioctl_qbuf(file, fh, buf);
++	spin_lock_irqsave(&afh->metadata_lock, flags);
++	afh->metadata[buf->index].valid = false;
++	spin_unlock_irqrestore(&afh->metadata_lock, flags);
++	return 0;
+ }
+ 
+ static int atomisp_dqbuf_wrapper(struct file *file, void *fh, struct v4l2_buffer *buf)
+ {
+ 	struct video_device *vdev = video_devdata(file);
+ 	struct atomisp_video_pipe *pipe = atomisp_to_video_pipe(vdev);
+-	struct atomisp_device *isp = video_get_drvdata(vdev);
++	struct atomisp_fh *afh = atomisp_to_fh(file->private_data);
++	struct atomisp_frame_metadata metadata = { };
+ 	struct ia_css_frame *frame;
+ 	struct vb2_buffer *vb;
++	unsigned long flags;
+ 	int ret;
+ 
+ 	ret = vb2_ioctl_dqbuf(file, fh, buf);
+@@ -824,19 +846,72 @@ static int atomisp_dqbuf_wrapper(struct file *file, void *fh, struct v4l2_buffer
+ 
+ 	vb = vb2_get_buffer(&pipe->vb_queue, buf->index);
+ 	frame = vb_to_frame(vb);
++	metadata.index = buf->index;
++	metadata.sequence = buf->sequence;
++	metadata.timestamp_us = buf->timestamp.tv_sec * 1000000ULL +
++				buf->timestamp.tv_usec;
++	metadata.flags = buf->flags & V4L2_BUF_FLAG_ERROR;
++	metadata.exp_id = metadata.flags ? 0 : frame->exp_id;
++	metadata.isp_config_id = pipe->frame_config_id[buf->index];
++
++	spin_lock_irqsave(&afh->metadata_lock, flags);
++	afh->metadata[buf->index].frame = metadata;
++	afh->metadata[buf->index].valid = true;
++	spin_unlock_irqrestore(&afh->metadata_lock, flags);
++
++	if (afh->metadata_mode != ATOMISP_BUFFER_METADATA_STANDARD) {
++		buf->reserved = metadata.exp_id;
++		if (afh->metadata_mode == ATOMISP_BUFFER_METADATA_ANDROID)
++			buf->reserved <<= 16;
++		buf->reserved2 = metadata.isp_config_id;
++	}
+ 
+-	/* reserved bit[31:16] is used for exp_id */
+-	buf->reserved = 0;
+-	if (!(buf->flags & V4L2_BUF_FLAG_ERROR))
+-		buf->reserved |= frame->exp_id;
+-	buf->reserved2 = pipe->frame_config_id[buf->index];
+-
+-	dev_dbg(isp->dev,
+-		"dqbuf buffer %d (%s) with exp_id %d, isp_config_id %d\n",
+-		buf->index, vdev->name, buf->reserved >> 16, buf->reserved2);
+ 	return 0;
+ }
+ 
++static int atomisp_set_buffer_metadata_mode(struct file *file, u32 mode)
++{
++	struct atomisp_video_pipe *pipe = atomisp_to_video_pipe(video_devdata(file));
++	struct atomisp_fh *afh = atomisp_to_fh(file->private_data);
++	int ret = 0;
++
++	if (mode > ATOMISP_BUFFER_METADATA_ANDROID)
++		return -EINVAL;
++
++	/* The default ioctl already holds isp->mutex; never invert queue locks. */
++	if (!mutex_trylock(&pipe->vb_queue_mutex))
++		return -EBUSY;
++	if (vb2_is_busy(&pipe->vb_queue))
++		ret = -EBUSY;
++	else
++		afh->metadata_mode = mode;
++	mutex_unlock(&pipe->vb_queue_mutex);
++	return ret;
++}
++
++static int atomisp_get_frame_metadata(struct file *file,
++				      struct atomisp_frame_metadata *metadata)
++{
++	struct atomisp_fh *afh = atomisp_to_fh(file->private_data);
++	struct atomisp_metadata_record *record;
++	unsigned long flags;
++	int ret = 0;
++
++	if (metadata->index >= VIDEO_MAX_FRAME)
++		return -EINVAL;
++
++	/* A per-handle snapshot needs no queue/ISP lock or live buffer pointer. */
++	spin_lock_irqsave(&afh->metadata_lock, flags);
++	record = &afh->metadata[metadata->index];
++	if (!record->valid || record->frame.sequence != metadata->sequence ||
++	    record->frame.timestamp_us != metadata->timestamp_us)
++		ret = -EAGAIN;
++	else
++		*metadata = record->frame;
++	spin_unlock_irqrestore(&afh->metadata_lock, flags);
++	return ret;
++}
++
+ /* Input system HW workaround */
+ /* Input system address translation corrupts burst during */
+ /* invalidate. SW workaround for this is to set burst length */
+@@ -864,6 +939,9 @@ static void atomisp_stop_stream(struct atomisp_video_pipe *pipe,
+ 	unsigned long flags;
+ 	int ret;
+ 
++	/* Keep a final queued frame for the normal CSS stop handshake. */
++	pipe->stopping = stop_sensor;
++
+ 	spin_lock_irqsave(&isp->lock, flags);
+ 	asd->streaming = false;
+ 	spin_unlock_irqrestore(&isp->lock, flags);
+@@ -871,7 +949,10 @@ static void atomisp_stop_stream(struct atomisp_video_pipe *pipe,
+ 	atomisp_clear_css_buffer_counters(asd);
+ 	atomisp_css_irq_enable(isp, IA_CSS_IRQ_INFO_CSS_RECEIVER_SOF, false);
+ 
+-	atomisp_css_stop(asd, false);
++	/* Preserve negotiated formats while releasing per-stream parameters. */
++	atomisp_css_stop_preserve_config(asd);
++	if (!stop_sensor)
++		atomisp_flush_video_pipe(pipe, state, true);
+ 
+ 	atomisp_subdev_cleanup_pending_events(asd);
+ 
+@@ -882,12 +963,9 @@ static void atomisp_stop_stream(struct atomisp_video_pipe *pipe,
+ 			dev_warn(isp->dev, "Stopping sensor stream failed: %d\n", ret);
+ 	}
+ 
+-	/* Disable the CSI interface on ANN B0/K0 */
+-	if (isp->media_dev.hw_revision >= ((ATOMISP_HW_REVISION_ISP2401 <<
+-					    ATOMISP_HW_REVISION_SHIFT) | ATOMISP_HW_STEPPING_B0)) {
+-		pci_write_config_word(pdev, MRFLD_PCI_CSI_CONTROL,
+-				      isp->saved_regs.csi_control & ~MRFLD_PCI_CSI_CONTROL_CSI_READY);
+-	}
++	ret = atomisp_csi_set_ready(isp, false);
++	if (ret)
++		dev_warn(isp->dev, "Disabling CSI failed: %d\n", ret);
+ 
+ 	if (atomisp_freq_scaling(isp, ATOMISP_DFS_MODE_LOW, false))
+ 		dev_warn(isp->dev, "DFS failed.\n");
+@@ -899,16 +977,48 @@ static void atomisp_stop_stream(struct atomisp_video_pipe *pipe,
+ 	 */
+ 	pci_write_config_dword(pdev, PCI_I_CONTROL,
+ 			       isp->saved_regs.i_control | MRFLD_PCI_I_CONTROL_SRSE_RESET_MASK);
+-	atomisp_reset(isp);
++	ret = atomisp_reset(isp);
+ 
+-	atomisp_flush_video_pipe(pipe, state, false);
++	/* A failed reset is not proof that device DMA has quiesced. */
++	if (stop_sensor)
++		atomisp_flush_video_pipe(pipe, state, false);
+ 
+ 	/* Streams were destroyed by atomisp_css_stop(), recreate them. */
+-	ret = atomisp_create_pipes_stream(&isp->asd);
+-	if (ret)
+-		dev_warn(isp->dev, "Recreating streams failed: %d\n", ret);
++	/* Never recreate contexts after a failed power fence. */
++	if (!ret)
++		ret = atomisp_create_pipes_stream(asd);
++	if (ret) {
++		isp->isp_fatal_error = true;
++		dev_err(isp->dev, "Stream reset/recreate failed: %d\n", ret);
++	}
+ 
+ 	media_pipeline_stop(&asd->video_out.vdev.entity.pads[0]);
++	pipe->stopping = false;
++}
++
++static int atomisp_validate_frame_info(struct atomisp_video_pipe *pipe)
++{
++	const struct ia_css_frame_info *allocated = &pipe->frame_info;
++	struct ia_css_frame_info css_info = { };
++	int ret;
++
++	lockdep_assert_held(&pipe->asd->isp->mutex);
++	ret = atomisp_get_css_frame_info(pipe->asd, &css_info);
++	if (ret)
++		return ret;
++
++	/* Existing MMAP allocations must match the recreated CSS output. */
++	if (allocated->res.width != css_info.res.width ||
++	    allocated->res.height != css_info.res.height ||
++	    allocated->padded_width != css_info.padded_width ||
++	    allocated->format != css_info.format ||
++	    allocated->raw_bit_depth != css_info.raw_bit_depth ||
++	    allocated->raw_bayer_order != css_info.raw_bayer_order ||
++	    allocated->crop_info.start_column != css_info.crop_info.start_column ||
++	    allocated->crop_info.start_line != css_info.crop_info.start_line)
++		return -EINVAL;
++
++	return 0;
+ }
+ 
+ int atomisp_start_streaming(struct vb2_queue *vq, unsigned int count)
+@@ -916,7 +1026,6 @@ int atomisp_start_streaming(struct vb2_queue *vq, unsigned int count)
+ 	struct atomisp_video_pipe *pipe = vq_to_pipe(vq);
+ 	struct atomisp_sub_device *asd = pipe->asd;
+ 	struct atomisp_device *isp = asd->isp;
+-	struct pci_dev *pdev = to_pci_dev(isp->dev);
+ 	unsigned long irqflags;
+ 	int ret;
+ 
+@@ -930,6 +1039,12 @@ int atomisp_start_streaming(struct vb2_queue *vq, unsigned int count)
+ 		goto out_unlock;
+ 	}
+ 
++	ret = atomisp_validate_frame_info(pipe);
++	if (ret) {
++		atomisp_flush_video_pipe(pipe, VB2_BUF_STATE_QUEUED, true);
++		goto out_unlock;
++	}
++
+ 	/*
+ 	 * When running a classic v4l2 app after a media-controller aware
+ 	 * app, the CSI-receiver -> ISP link for the current sensor may be
+@@ -969,6 +1084,11 @@ int atomisp_start_streaming(struct vb2_queue *vq, unsigned int count)
+ 		goto out_unlock;
+ 	}
+ 
++	spin_lock_irqsave(&pipe->irq_lock, irqflags);
++	pipe->use_sof_sequence = atomisp_css_valid_sof(isp);
++	pipe->sequence = 0;
++	spin_unlock_irqrestore(&pipe->irq_lock, irqflags);
++
+ 	spin_lock_irqsave(&isp->lock, irqflags);
+ 	asd->streaming = true;
+ 	spin_unlock_irqrestore(&isp->lock, irqflags);
+@@ -987,29 +1107,33 @@ int atomisp_start_streaming(struct vb2_queue *vq, unsigned int count)
+ 	atomisp_qbuffers_to_css(asd);
+ 
+ 	atomisp_css_irq_enable(isp, IA_CSS_IRQ_INFO_CSS_RECEIVER_SOF,
+-			       atomisp_css_valid_sof(isp));
++			       pipe->use_sof_sequence);
+ 	atomisp_csi2_configure(asd);
+ 
+ 	if (atomisp_freq_scaling(isp, ATOMISP_DFS_MODE_AUTO, false) < 0)
+ 		dev_dbg(isp->dev, "DFS auto mode failed!\n");
+ 
+-	/* Enable the CSI interface on ANN B0/K0 */
+-	if (isp->media_dev.hw_revision >= ((ATOMISP_HW_REVISION_ISP2401 <<
+-					    ATOMISP_HW_REVISION_SHIFT) | ATOMISP_HW_STEPPING_B0)) {
+-		pci_write_config_word(pdev, MRFLD_PCI_CSI_CONTROL,
+-				      isp->saved_regs.csi_control | MRFLD_PCI_CSI_CONTROL_CSI_READY);
++	ret = atomisp_csi_set_ready(isp, true);
++	if (ret) {
++		dev_err(isp->dev, "Enabling CSI failed: %d\n", ret);
++		goto stop_stream;
+ 	}
+ 
+ 	/* stream on the sensor */
+ 	ret = v4l2_subdev_call(isp->inputs[asd->input_curr].csi_remote_source,
+ 			       video, s_stream, 1);
+-	if (ret) {
+-		dev_err(isp->dev, "Starting sensor stream failed: %d\n", ret);
+-		atomisp_stop_stream(pipe, false, VB2_BUF_STATE_QUEUED);
+-	}
++	if (!ret)
++		goto out_unlock;
+ 
++	dev_err(isp->dev, "Starting sensor stream failed: %d\n", ret);
++stop_stream:
++	atomisp_stop_stream(pipe, false, VB2_BUF_STATE_QUEUED);
++	/* Preserve the original errno after rollback. */
+ out_unlock:
+ 	mutex_unlock(&isp->mutex);
++	/* A failed start can also have queued a firmware-assert recovery. */
++	if (ret)
++		cancel_work_sync(&isp->assert_recovery_work);
+ 	return ret;
+ }
+ 
+@@ -1023,6 +1147,30 @@ void atomisp_stop_streaming(struct vb2_queue *vq)
+ 	mutex_lock(&isp->mutex);
+ 	atomisp_stop_stream(pipe, true, VB2_BUF_STATE_ERROR);
+ 	mutex_unlock(&isp->mutex);
++	/*
++	 * The VB2 queue lock still excludes a new STREAMON. Never wait for
++	 * this worker while holding the ISP mutex which the worker needs.
++	 */
++	cancel_work_sync(&isp->assert_recovery_work);
++}
++
++static bool atomisp_is_sensor_ctrl(u32 id)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(atomisp_sensor_ctrl_ids); i++)
++		if (atomisp_sensor_ctrl_ids[i] == id)
++			return true;
++
++	return false;
++}
++
++static struct v4l2_ctrl_handler *
++atomisp_sensor_ctrl_handler(struct atomisp_sub_device *asd)
++{
++	struct v4l2_subdev *sensor = asd->isp->inputs[asd->input_curr].sensor;
++
++	return sensor ? sensor->ctrl_handler : NULL;
+ }
+ 
+ /*
+@@ -1035,18 +1183,14 @@ static int atomisp_g_ctrl(struct file *file, void *fh,
+ {
+ 	struct video_device *vdev = video_devdata(file);
+ 	struct atomisp_sub_device *asd = atomisp_to_video_pipe(vdev)->asd;
+-	int i, ret = -EINVAL;
++	struct v4l2_ctrl_handler *hdl;
++	int ret;
+ 
+-	for (i = 0; i < ctrls_num; i++) {
+-		if (ci_v4l2_controls[i].id == control->id) {
+-			ret = 0;
+-			break;
+-		}
++	if (atomisp_is_sensor_ctrl(control->id)) {
++		hdl = atomisp_sensor_ctrl_handler(asd);
++		return hdl ? v4l2_g_ctrl(hdl, control) : -ENODEV;
+ 	}
+ 
+-	if (ret)
+-		return ret;
+-
+ 	switch (control->id) {
+ 	case V4L2_CID_COLORFX:
+ 		ret = atomisp_color_effect(asd, 0, &control->value);
+@@ -1087,18 +1231,14 @@ static int atomisp_s_ctrl(struct file *file, void *fh,
+ {
+ 	struct video_device *vdev = video_devdata(file);
+ 	struct atomisp_sub_device *asd = atomisp_to_video_pipe(vdev)->asd;
+-	int i, ret = -EINVAL;
++	struct v4l2_ctrl_handler *hdl;
++	int ret;
+ 
+-	for (i = 0; i < ctrls_num; i++) {
+-		if (ci_v4l2_controls[i].id == control->id) {
+-			ret = 0;
+-			break;
+-		}
++	if (atomisp_is_sensor_ctrl(control->id)) {
++		hdl = atomisp_sensor_ctrl_handler(asd);
++		return hdl ? v4l2_s_ctrl(NULL, hdl, control) : -ENODEV;
+ 	}
+ 
+-	if (ret)
+-		return ret;
+-
+ 	switch (control->id) {
+ 	case V4L2_CID_COLORFX:
+ 		ret = atomisp_color_effect(asd, 1, &control->value);
+@@ -1134,14 +1274,16 @@ static int atomisp_s_ctrl(struct file *file, void *fh,
+  * this ioctl with a pointer to this structure. The driver fills
+  * the rest of the structure.
+  */
+-static int atomisp_query_ext_ctrl(struct file *file, void *fh,
+-				  struct v4l2_query_ext_ctrl *qc)
++static int atomisp_query_control(struct atomisp_sub_device *asd,
++				 struct v4l2_query_ext_ctrl *qc)
+ {
+-	int i;
++	struct v4l2_ctrl_handler *hdl;
++	unsigned int i;
+ 
+-	/* TODO: implement V4L2_CTRL_FLAG_NEXT_CTRL */
+-	if (qc->id & V4L2_CTRL_FLAG_NEXT_CTRL)
+-		return -EINVAL;
++	if (atomisp_is_sensor_ctrl(qc->id)) {
++		hdl = atomisp_sensor_ctrl_handler(asd);
++		return hdl ? v4l2_query_ext_ctrl(hdl, qc) : -ENODEV;
++	}
+ 
+ 	for (i = 0; i < ctrls_num; i++) {
+ 		if (ci_v4l2_controls[i].id == qc->id) {
+@@ -1160,6 +1302,130 @@ static int atomisp_query_ext_ctrl(struct file *file, void *fh,
+ 	return -EINVAL;
+ }
+ 
++static int atomisp_consider_next_ctrl(struct atomisp_sub_device *asd, u32 id,
++				      u32 after, struct v4l2_query_ext_ctrl *best)
++{
++	struct v4l2_query_ext_ctrl candidate = { .id = id };
++	int ret;
++
++	/* Leave legacy private IDs available for direct queries only. */
++	if (id >= V4L2_CID_PRIVATE_BASE || id <= after ||
++	    (best->id && id >= best->id))
++		return 0;
++
++	ret = atomisp_query_control(asd, &candidate);
++	if (ret == -EINVAL || ret == -ENODEV)
++		return 0;
++	if (ret)
++		return ret;
++
++	if (!(candidate.flags & (V4L2_CTRL_FLAG_DISABLED | V4L2_CTRL_FLAG_HAS_PAYLOAD)) &&
++	    !candidate.nr_of_dims && candidate.type < V4L2_CTRL_COMPOUND_TYPES &&
++	    candidate.type != V4L2_CTRL_TYPE_INTEGER64)
++		*best = candidate;
++
++	return 0;
++}
++
++static int atomisp_query_next_control(struct atomisp_sub_device *asd,
++				      struct v4l2_query_ext_ctrl *qc)
++{
++	struct v4l2_query_ext_ctrl best = {};
++	u32 after = qc->id & V4L2_CTRL_ID_MASK;
++	unsigned int i;
++	int ret;
++
++	/* The capture node's get/set paths handle scalar controls only. */
++	if (!(qc->id & V4L2_CTRL_FLAG_NEXT_CTRL))
++		return -EINVAL;
++
++	for (i = 0; i < ARRAY_SIZE(atomisp_sensor_ctrl_ids); i++) {
++		ret = atomisp_consider_next_ctrl(asd, atomisp_sensor_ctrl_ids[i],
++						 after, &best);
++		if (ret)
++			return ret;
++	}
++
++	for (i = 0; i < ctrls_num; i++) {
++		ret = atomisp_consider_next_ctrl(asd, ci_v4l2_controls[i].id,
++						 after, &best);
++		if (ret)
++			return ret;
++	}
++
++	if (!best.id)
++		return -EINVAL;
++	*qc = best;
++	return 0;
++}
++
++static int atomisp_query_ext_ctrl(struct file *file, void *fh,
++				  struct v4l2_query_ext_ctrl *qc)
++{
++	struct video_device *vdev = video_devdata(file);
++	struct atomisp_sub_device *asd = atomisp_to_video_pipe(vdev)->asd;
++
++	if (qc->id & (V4L2_CTRL_FLAG_NEXT_CTRL | V4L2_CTRL_FLAG_NEXT_COMPOUND))
++		return atomisp_query_next_control(asd, qc);
++
++	return atomisp_query_control(asd, qc);
++}
++
++static int atomisp_querymenu(struct file *file, void *fh,
++			     struct v4l2_querymenu *qm)
++{
++	struct video_device *vdev = video_devdata(file);
++	struct atomisp_sub_device *asd = atomisp_to_video_pipe(vdev)->asd;
++	struct v4l2_ctrl_handler *hdl;
++
++	if (qm->id != V4L2_CID_CAMERA_ORIENTATION)
++		return -EINVAL;
++
++	hdl = atomisp_sensor_ctrl_handler(asd);
++	return hdl ? v4l2_querymenu(hdl, qm) : -ENODEV;
++}
++
++/*
++ * Use the V4L2 control framework for a batch owned entirely by the
++ * active sensor. In particular it validates all controls before any
++ * set, and does not retry an already rejected sensor transaction.
++ */
++static bool atomisp_is_sensor_batch(const struct v4l2_ext_controls *c)
++{
++	unsigned int i;
++
++	for (i = 0; i < c->count; i++)
++		if (!atomisp_is_sensor_ctrl(c->controls[i].id))
++			return false;
++
++	return c->count != 0;
++}
++
++static int atomisp_sensor_ext_ctrls(struct video_device *vdev,
++				    struct v4l2_ext_controls *c,
++				    unsigned int cmd)
++{
++	struct atomisp_sub_device *asd = atomisp_to_video_pipe(vdev)->asd;
++	struct v4l2_ctrl_handler *hdl = atomisp_sensor_ctrl_handler(asd);
++	struct media_device *mdev = vdev->v4l2_dev->mdev;
++
++	if (!hdl) {
++		c->error_idx = c->count;
++		return -ENODEV;
++	}
++
++	switch (cmd) {
++	case VIDIOC_G_EXT_CTRLS:
++		return v4l2_g_ext_ctrls(hdl, vdev, mdev, c);
++	case VIDIOC_TRY_EXT_CTRLS:
++		return v4l2_try_ext_ctrls(hdl, vdev, mdev, c);
++	case VIDIOC_S_EXT_CTRLS:
++		return v4l2_s_ext_ctrls(NULL, hdl, vdev, mdev, c);
++	default:
++		return -EINVAL;
++	}
++}
++
+ static int atomisp_camera_g_ext_ctrls(struct file *file, void *fh,
+ 				      struct v4l2_ext_controls *c)
+ {
+@@ -1189,6 +1455,71 @@ static int atomisp_camera_g_ext_ctrls(struct file *file, void *fh,
+ 	return ret;
+ }
+ 
++/*
++ * Non-current queries describe the scalar control, not its live value.
++ * Collect results before copying any of them so an invalid item does not
++ * publish a partial batch.
++ */
++static int atomisp_g_ext_limits(struct atomisp_sub_device *asd,
++				struct v4l2_ext_controls *c)
++{
++	bool extrema = c->which == V4L2_CTRL_WHICH_MIN_VAL ||
++		       c->which == V4L2_CTRL_WHICH_MAX_VAL;
++	s32 *values;
++	unsigned int i;
++	int ret = 0;
++
++	c->error_idx = c->count;
++	if (!c->count)
++		return 0;
++
++	values = kcalloc(c->count, sizeof(*values), GFP_KERNEL);
++	if (!values)
++		return -ENOMEM;
++
++	for (i = 0; i < c->count; i++) {
++		struct v4l2_query_ext_ctrl q = { .id = c->controls[i].id };
++
++		ret = atomisp_query_control(asd, &q);
++		if (ret)
++			goto out;
++
++		if ((q.flags & (V4L2_CTRL_FLAG_DISABLED | V4L2_CTRL_FLAG_HAS_PAYLOAD)) ||
++		    q.nr_of_dims || q.type == V4L2_CTRL_TYPE_INTEGER64 ||
++		    q.type >= V4L2_CTRL_COMPOUND_TYPES ||
++		    (extrema && !(q.flags & V4L2_CTRL_FLAG_HAS_WHICH_MIN_MAX))) {
++			ret = -EINVAL;
++			goto out;
++		}
++		if (q.flags & V4L2_CTRL_FLAG_WRITE_ONLY) {
++			ret = -EACCES;
++			goto out;
++		}
++
++		switch (c->which) {
++		case V4L2_CTRL_WHICH_DEF_VAL:
++			values[i] = q.default_value;
++			break;
++		case V4L2_CTRL_WHICH_MIN_VAL:
++			values[i] = q.minimum;
++			break;
++		case V4L2_CTRL_WHICH_MAX_VAL:
++			values[i] = q.maximum;
++			break;
++		default:
++			ret = -EINVAL;
++			goto out;
++		}
++	}
++
++	for (i = 0; i < c->count; i++)
++		c->controls[i].value = values[i];
++out:
++	c->error_idx = i;
++	kfree(values);
++	return ret;
++}
++
+ /* This ioctl allows the application to get multiple controls by class */
+ static int atomisp_g_ext_ctrls(struct file *file, void *fh,
+ 			       struct v4l2_ext_controls *c)
+@@ -1196,6 +1527,19 @@ static int atomisp_g_ext_ctrls(struct file *file, void *fh,
+ 	struct v4l2_control ctrl;
+ 	int i, ret = 0;
+ 
++	if (atomisp_is_sensor_batch(c))
++		return atomisp_sensor_ext_ctrls(video_devdata(file), c,
++						 VIDIOC_G_EXT_CTRLS);
++
++	if (c->which == V4L2_CTRL_WHICH_DEF_VAL ||
++	    c->which == V4L2_CTRL_WHICH_MIN_VAL ||
++	    c->which == V4L2_CTRL_WHICH_MAX_VAL) {
++		struct video_device *vdev = video_devdata(file);
++		struct atomisp_sub_device *asd = atomisp_to_video_pipe(vdev)->asd;
++
++		return atomisp_g_ext_limits(asd, c);
++	}
++
+ 	/*
+ 	 * input_lock is not need for the Camera related IOCTLs
+ 	 * The input_lock downgrade the FPS of 3A
+@@ -1252,6 +1596,20 @@ static int atomisp_camera_s_ext_ctrls(struct file *file, void *fh,
+ 	return ret;
+ }
+ 
++static int atomisp_try_ext_ctrls(struct file *file, void *fh,
++				 struct v4l2_ext_controls *c)
++{
++	if (!c->count && c->which == V4L2_CTRL_WHICH_CUR_VAL)
++		return 0;
++	if (!atomisp_is_sensor_batch(c)) {
++		c->error_idx = c->count;
++		return -EINVAL;
++	}
++
++	return atomisp_sensor_ext_ctrls(video_devdata(file), c,
++					 VIDIOC_TRY_EXT_CTRLS);
++}
++
+ /* This ioctl allows the application to set multiple controls by class */
+ static int atomisp_s_ext_ctrls(struct file *file, void *fh,
+ 			       struct v4l2_ext_controls *c)
+@@ -1259,6 +1617,10 @@ static int atomisp_s_ext_ctrls(struct file *file, void *fh,
+ 	struct v4l2_control ctrl;
+ 	int i, ret = 0;
+ 
++	if (atomisp_is_sensor_batch(c))
++		return atomisp_sensor_ext_ctrls(video_devdata(file), c,
++						 VIDIOC_S_EXT_CTRLS);
++
+ 	/*
+ 	 * input_lock is not need for the Camera related IOCTLs
+ 	 * The input_lock downgrade the FPS of 3A
+@@ -1281,7 +1643,9 @@ static int atomisp_s_ext_ctrls(struct file *file, void *fh,
+ }
+ 
+ /*
+- * vidioc_g/s_param are used to switch isp running mode
++ * Stream parameters use the standard V4L2 ABI. Keep accepting the legacy
++ * Intel CI_MODE_* requests in S_PARM, but do not expose internal run-mode
++ * control values as capturemode flags in G_PARM.
+  */
+ static int atomisp_g_parm(struct file *file, void *fh,
+ 			  struct v4l2_streamparm *parm)
+@@ -1289,13 +1653,29 @@ static int atomisp_g_parm(struct file *file, void *fh,
+ 	struct video_device *vdev = video_devdata(file);
+ 	struct atomisp_sub_device *asd = atomisp_to_video_pipe(vdev)->asd;
+ 	struct atomisp_device *isp = video_get_drvdata(vdev);
++	struct v4l2_subdev *sensor = isp->inputs[asd->input_curr].sensor;
++	struct v4l2_subdev_frame_interval fi = {
++		.which = V4L2_SUBDEV_FORMAT_ACTIVE,
++	};
++	int ret;
+ 
+-	if (parm->type != V4L2_BUF_TYPE_VIDEO_CAPTURE) {
+-		dev_err(isp->dev, "unsupported v4l2 buf type\n");
++	if (parm->type != V4L2_BUF_TYPE_VIDEO_CAPTURE)
+ 		return -EINVAL;
+-	}
+ 
+-	parm->parm.capture.capturemode = asd->run_mode->val;
++	memset(&parm->parm, 0, sizeof(parm->parm));
++	if (vdev->device_caps & V4L2_CAP_READWRITE)
++		parm->parm.capture.readbuffers = 2;
++
++	if (!v4l2_subdev_has_op(sensor, pad, get_frame_interval))
++		return 0;
++
++	ret = v4l2_subdev_call_state_active(sensor, pad, get_frame_interval, &fi);
++	if (ret)
++		return ret;
++
++	parm->parm.capture.timeperframe = fi.interval;
++	if (v4l2_subdev_has_op(sensor, pad, set_frame_interval))
++		parm->parm.capture.capability = V4L2_CAP_TIMEPERFRAME;
+ 
+ 	return 0;
+ }
+@@ -1306,35 +1686,18 @@ static int atomisp_s_parm(struct file *file, void *fh,
+ 	struct video_device *vdev = video_devdata(file);
+ 	struct atomisp_device *isp = video_get_drvdata(vdev);
+ 	struct atomisp_sub_device *asd = atomisp_to_video_pipe(vdev)->asd;
++	struct v4l2_subdev *sensor = isp->inputs[asd->input_curr].sensor;
++	struct v4l2_subdev_frame_interval fi = {
++		.which = V4L2_SUBDEV_FORMAT_ACTIVE,
++		.interval = parm->parm.capture.timeperframe,
++	};
+ 	int mode;
+-	int rval;
+-	int fps;
++	int ret;
+ 
+-	if (parm->type != V4L2_BUF_TYPE_VIDEO_CAPTURE) {
+-		dev_err(isp->dev, "unsupported v4l2 buf type\n");
++	if (parm->type != V4L2_BUF_TYPE_VIDEO_CAPTURE)
+ 		return -EINVAL;
+-	}
+ 
+-	asd->high_speed_mode = false;
+ 	switch (parm->parm.capture.capturemode) {
+-	case CI_MODE_NONE: {
+-		struct v4l2_subdev_frame_interval fi = {0};
+-
+-		fi.interval = parm->parm.capture.timeperframe;
+-
+-		rval = v4l2_subdev_call_state_active(isp->inputs[asd->input_curr].csi_remote_source,
+-						     pad, set_frame_interval, &fi);
+-		if (!rval)
+-			parm->parm.capture.timeperframe = fi.interval;
+-
+-		if (fi.interval.numerator != 0) {
+-			fps = fi.interval.denominator / fi.interval.numerator;
+-			if (fps > 30)
+-				asd->high_speed_mode = true;
+-		}
+-
+-		return rval == -ENOIOCTLCMD ? 0 : rval;
+-	}
+ 	case CI_MODE_VIDEO:
+ 		mode = ATOMISP_RUN_MODE_VIDEO;
+ 		break;
+@@ -1345,19 +1708,35 @@ static int atomisp_s_parm(struct file *file, void *fh,
+ 		mode = ATOMISP_RUN_MODE_PREVIEW;
+ 		break;
+ 	default:
+-		return -EINVAL;
++		/* Unsupported standard capture flags are returned cleared. */
++		if (v4l2_subdev_has_op(sensor, pad, set_frame_interval)) {
++			ret = v4l2_subdev_call_state_active(sensor, pad,
++							  set_frame_interval, &fi);
++			if (ret)
++				return ret;
++		}
++		ret = atomisp_g_parm(file, fh, parm);
++		if (!ret)
++			asd->high_speed_mode =
++				(u64)parm->parm.capture.timeperframe.denominator >
++				30ULL * parm->parm.capture.timeperframe.numerator;
++		return ret;
+ 	}
+ 
+-	rval = v4l2_ctrl_s_ctrl(asd->run_mode, mode);
++	ret = v4l2_ctrl_s_ctrl(asd->run_mode, mode);
++	if (ret && ret != -ENOIOCTLCMD)
++		return ret;
+ 
+-	return rval == -ENOIOCTLCMD ? 0 : rval;
++	asd->high_speed_mode = false;
++	return atomisp_g_parm(file, fh, parm);
+ }
+ 
+ static long atomisp_vidioc_default(struct file *file, void *fh,
+ 				   bool valid_prio, unsigned int cmd, void *arg)
+ {
+ 	/* Disable all private IOCTLs for now! */
+-	if (cmd)
++	if (cmd && cmd != ATOMISP_IOC_S_BUFFER_METADATA_MODE &&
++	    cmd != ATOMISP_IOC_G_FRAME_METADATA)
+ 		return -EINVAL;
+ 
+ 	struct video_device *vdev = video_devdata(file);
+@@ -1365,6 +1744,12 @@ static long atomisp_vidioc_default(struct file *file, void *fh,
+ 	int err;
+ 
+ 	switch (cmd) {
++	case ATOMISP_IOC_S_BUFFER_METADATA_MODE:
++		if (!valid_prio)
++			return -EBUSY;
++		return atomisp_set_buffer_metadata_mode(file, *(u32 *)arg);
++	case ATOMISP_IOC_G_FRAME_METADATA:
++		return atomisp_get_frame_metadata(file, arg);
+ 	case ATOMISP_IOC_G_XNR:
+ 		err = atomisp_xnr(asd, 0, arg);
+ 		break;
+@@ -1546,7 +1931,7 @@ static long atomisp_vidioc_default(struct file *file, void *fh,
+ 		err = atomisp_set_array_res(asd, arg);
+ 		break;
+ 	default:
+-		err = -EINVAL;
++		err = -ENOTTY;
+ 		break;
+ 	}
+ 
+@@ -1559,8 +1944,10 @@ const struct v4l2_ioctl_ops atomisp_ioctl_ops = {
+ 	.vidioc_g_input = atomisp_g_input,
+ 	.vidioc_s_input = atomisp_s_input,
+ 	.vidioc_query_ext_ctrl = atomisp_query_ext_ctrl,
++	.vidioc_querymenu = atomisp_querymenu,
+ 	.vidioc_s_ext_ctrls = atomisp_s_ext_ctrls,
+ 	.vidioc_g_ext_ctrls = atomisp_g_ext_ctrls,
++	.vidioc_try_ext_ctrls = atomisp_try_ext_ctrls,
+ 	.vidioc_enum_framesizes   = atomisp_enum_framesizes,
+ 	.vidioc_enum_frameintervals = atomisp_enum_frameintervals,
+ 	.vidioc_enum_fmt_vid_cap = atomisp_enum_fmt_cap,
+@@ -1568,6 +1955,7 @@ const struct v4l2_ioctl_ops atomisp_ioctl_ops = {
+ 	.vidioc_g_fmt_vid_cap = atomisp_g_fmt_cap,
+ 	.vidioc_s_fmt_vid_cap = atomisp_s_fmt_cap,
+ 	.vidioc_reqbufs = vb2_ioctl_reqbufs,
++	.vidioc_create_bufs = vb2_ioctl_create_bufs,
+ 	.vidioc_querybuf = vb2_ioctl_querybuf,
+ 	.vidioc_qbuf = atomisp_qbuf_wrapper,
+ 	.vidioc_dqbuf = atomisp_dqbuf_wrapper,
+diff --git a/drivers/staging/media/atomisp/pci/atomisp_subdev.h b/drivers/staging/media/atomisp/pci/atomisp_subdev.h
+index b12bb65be3f2fe115dec141858df5fb19d130502..5d96192cba1b4b8e7a94ae1f76d0ba271e5546fc 100644
+--- a/drivers/staging/media/atomisp/pci/atomisp_subdev.h
++++ b/drivers/staging/media/atomisp/pci/atomisp_subdev.h
+@@ -63,6 +63,11 @@ struct atomisp_video_pipe {
+ 	 */
+ 	spinlock_t irq_lock;
+ 	unsigned int users;
++	/* ISP mutex protected; retain a final buffer for CSS stop. */
++	bool stopping;
++	/* Protected by irq_lock; reset for each successful STREAMON. */
++	bool use_sof_sequence;
++	u32 sequence;
+ 
+ 	struct atomisp_device *isp;
+ 	struct v4l2_pix_format pix;
+diff --git a/drivers/staging/media/atomisp/pci/atomisp_trace_event.h b/drivers/staging/media/atomisp/pci/atomisp_trace_event.h
+index 4c58a8f5c7e84d7a86962e6cae93402a8ae2e5d6..95fc4335881ad200a0c516bc31c34bd65c857151 100644
+--- a/drivers/staging/media/atomisp/pci/atomisp_trace_event.h
++++ b/drivers/staging/media/atomisp/pci/atomisp_trace_event.h
+@@ -12,6 +12,92 @@
+ 
+ #include <linux/tracepoint.h>
+ #include <linux/string.h>
++
++/*
++ * Associate CSS exposure IDs with completed vb2 buffers. Exposure IDs identify
++ * accepted ISYS frames, not every physical sensor frame. Stream-start DONE
++ * buffers can have exposure ID zero; error/flush completions may carry stale
++ * IDs. Consumers must distinguish completion state and stream epoch.
++ */
++TRACE_EVENT(atomisp_buffer_done,
++	    TP_PROTO(int minor, unsigned int index, unsigned int sequence,
++		     unsigned int exp_id, unsigned int isp_config_id, int state,
++		     u64 timestamp_ns, unsigned long bytesused),
++
++	    TP_ARGS(minor, index, sequence, exp_id, isp_config_id, state,
++		    timestamp_ns, bytesused),
++
++	    TP_STRUCT__entry(
++		__field(int, minor)
++		__field(unsigned int, index)
++		__field(unsigned int, sequence)
++		__field(unsigned int, exp_id)
++		__field(unsigned int, isp_config_id)
++		__field(int, state)
++		__field(u64, timestamp_ns)
++		__field(unsigned long, bytesused)
++	),
++
++	    TP_fast_assign(
++		__entry->minor = minor;
++		__entry->index = index;
++		__entry->sequence = sequence;
++		__entry->exp_id = exp_id;
++		__entry->isp_config_id = isp_config_id;
++		__entry->state = state;
++		__entry->timestamp_ns = timestamp_ns;
++		__entry->bytesused = bytesused;
++	),
++
++	    TP_printk("minor=%d index=%u sequence=%u exp_id=%u isp_config_id=%u state=%d timestamp_ns=%llu bytesused=%lu",
++		      __entry->minor, __entry->index, __entry->sequence,
++		      __entry->exp_id, __entry->isp_config_id, __entry->state,
++		      (unsigned long long)__entry->timestamp_ns, __entry->bytesused)
++);
++
++/*
++ * Raw firmware timing for the exact dequeued image buffer. These 32-bit CSS
++ * clock ticks are not nanoseconds; consumers must establish clock rate, wrap
++ * and stream-reset behavior before converting them. No V4L2 timestamp changes.
++ * Only OUTPUT_FRAME and VF_OUTPUT_FRAME carry the EOF field in the CSS API.
++ */
++TRACE_EVENT(atomisp_css_frame_timing,
++	    TP_PROTO(int minor, unsigned int index, unsigned int buf_type,
++		     unsigned int exp_id, unsigned int isp_config_id,
++		     u32 eof_tick, u32 start_tick, u32 end_tick),
++
++	    TP_ARGS(minor, index, buf_type, exp_id, isp_config_id,
++		    eof_tick, start_tick, end_tick),
++
++	    TP_STRUCT__entry(
++		__field(int, minor)
++		__field(unsigned int, index)
++		__field(unsigned int, buf_type)
++		__field(unsigned int, exp_id)
++		__field(unsigned int, isp_config_id)
++		__field(u32, eof_tick)
++		__field(u32, start_tick)
++		__field(u32, end_tick)
++	    ),
++
++	    TP_fast_assign(
++		__entry->minor = minor;
++		__entry->index = index;
++		__entry->buf_type = buf_type;
++		__entry->exp_id = exp_id;
++		__entry->isp_config_id = isp_config_id;
++		__entry->eof_tick = eof_tick;
++		__entry->start_tick = start_tick;
++		__entry->end_tick = end_tick;
++	    ),
++
++	    TP_printk("minor=%d index=%u buf_type=%u exp_id=%u isp_config_id=%u "
++		      "eof_tick=%u start_tick=%u end_tick=%u",
++		      __entry->minor, __entry->index, __entry->buf_type,
++		      __entry->exp_id, __entry->isp_config_id, __entry->eof_tick,
++		      __entry->start_tick, __entry->end_tick)
++);
++
+ TRACE_EVENT(camera_meminfo,
+ 
+ 	    TP_PROTO(const char *name, int uptr_size, int counter, int sys_size,
+diff --git a/drivers/staging/media/atomisp/pci/atomisp_v4l2.c b/drivers/staging/media/atomisp/pci/atomisp_v4l2.c
+index ef5d0169e8ce384125fa937251da276908d57b18..0afb1f516226d419f40979b1dd81a82bfb8fca89 100644
+--- a/drivers/staging/media/atomisp/pci/atomisp_v4l2.c
++++ b/drivers/staging/media/atomisp/pci/atomisp_v4l2.c
+@@ -344,27 +344,67 @@ void atomisp_video_unregister(struct atomisp_video_pipe *video)
+ static int atomisp_save_iunit_reg(struct atomisp_device *isp)
+ {
+ 	struct pci_dev *pdev = to_pci_dev(isp->dev);
++	struct atomisp_regs regs = isp->saved_regs;
++	int ret;
+ 
+ 	dev_dbg(isp->dev, "%s\n", __func__);
+ 
+-	pci_read_config_word(pdev, PCI_COMMAND, &isp->saved_regs.pcicmdsts);
+-	/* isp->saved_regs.ispmmadr is set from the atomisp_pci_probe() */
+-	pci_read_config_dword(pdev, PCI_MSI_CAPID, &isp->saved_regs.msicap);
+-	pci_read_config_dword(pdev, PCI_MSI_ADDR, &isp->saved_regs.msi_addr);
+-	pci_read_config_word(pdev, PCI_MSI_DATA,  &isp->saved_regs.msi_data);
+-	pci_read_config_byte(pdev, PCI_INTERRUPT_LINE, &isp->saved_regs.intr);
+-	pci_read_config_dword(pdev, PCI_INTERRUPT_CTRL, &isp->saved_regs.interrupt_control);
++	/* BAR0 is recorded by probe; never publish a partial snapshot. */
++	ret = pci_read_config_word(pdev, PCI_COMMAND, &regs.pcicmdsts);
++	if (ret)
++		return pcibios_err_to_errno(ret);
++	ret = pci_read_config_dword(pdev, PCI_MSI_CAPID, &regs.msicap);
++	if (ret)
++		return pcibios_err_to_errno(ret);
++	ret = pci_read_config_dword(pdev, PCI_MSI_ADDR, &regs.msi_addr);
++	if (ret)
++		return pcibios_err_to_errno(ret);
++	ret = pci_read_config_word(pdev, PCI_MSI_DATA, &regs.msi_data);
++	if (ret)
++		return pcibios_err_to_errno(ret);
++	ret = pci_read_config_byte(pdev, PCI_INTERRUPT_LINE, &regs.intr);
++	if (ret)
++		return pcibios_err_to_errno(ret);
++	ret = pci_read_config_dword(pdev, PCI_INTERRUPT_CTRL, &regs.interrupt_control);
++	if (ret)
++		return pcibios_err_to_errno(ret);
++	ret = pci_read_config_dword(pdev, MRFLD_PCI_PMCS, &regs.pmcs);
++	if (ret)
++		return pcibios_err_to_errno(ret);
++	ret = pci_read_config_dword(pdev, PCI_I_CONTROL, &regs.i_control);
++	if (ret)
++		return pcibios_err_to_errno(ret);
++	ret = pci_read_config_dword(pdev, MRFLD_PCI_CSI_ACCESS_CTRL_VIOL, &regs.csi_access_viol);
++	if (ret)
++		return pcibios_err_to_errno(ret);
++	ret = pci_read_config_dword(pdev, MRFLD_PCI_CSI_RCOMP_CONTROL, &regs.csi_rcomp_config);
++	if (ret)
++		return pcibios_err_to_errno(ret);
++	ret = pci_read_config_dword(pdev, MRFLD_PCI_CSI_AFE_TRIM_CONTROL, &regs.csi_afe_dly);
++	if (ret)
++		return pcibios_err_to_errno(ret);
++	ret = pci_read_config_dword(pdev, MRFLD_PCI_CSI_CONTROL, &regs.csi_control);
++	if (ret)
++		return pcibios_err_to_errno(ret);
++	if (PCI_POSSIBLE_ERROR(regs.csi_control))
++		return -ENODEV;
++	ret = pci_read_config_dword(pdev, MRFLD_PCI_CSI_AFE_RCOMP_CONTROL,
++				    &regs.csi_afe_rcomp_config);
++	if (ret)
++		return pcibios_err_to_errno(ret);
++	ret = pci_read_config_dword(pdev, MRFLD_PCI_CSI_AFE_HS_CONTROL, &regs.csi_afe_hs_control);
++	if (ret)
++		return pcibios_err_to_errno(ret);
++	ret = pci_read_config_dword(pdev, MRFLD_PCI_CSI_DEADLINE_CONTROL,
++				    &regs.csi_deadline_control);
++	if (ret)
++		return pcibios_err_to_errno(ret);
+ 
+-	pci_read_config_dword(pdev, MRFLD_PCI_PMCS, &isp->saved_regs.pmcs);
+ 	/* Ensure read/write combining is enabled. */
+-	pci_read_config_dword(pdev, PCI_I_CONTROL, &isp->saved_regs.i_control);
+-	isp->saved_regs.i_control |=
++	regs.i_control |=
+ 	    MRFLD_PCI_I_CONTROL_ENABLE_READ_COMBINING |
+ 	    MRFLD_PCI_I_CONTROL_ENABLE_WRITE_COMBINING;
+-	pci_read_config_dword(pdev, MRFLD_PCI_CSI_ACCESS_CTRL_VIOL,
+-			      &isp->saved_regs.csi_access_viol);
+-	pci_read_config_dword(pdev, MRFLD_PCI_CSI_RCOMP_CONTROL,
+-			      &isp->saved_regs.csi_rcomp_config);
++
+ 	/*
+ 	 * Hardware bugs require setting CSI_HS_OVR_CLK_GATE_ON_UPDATE.
+ 	 * ANN/CHV: RCOMP updates do not happen when using CSI2+ path
+@@ -373,59 +413,85 @@ static int atomisp_save_iunit_reg(struct atomisp_device *isp)
+ 	 * is missed, and IUNIT can hang.
+ 	 * For both issues, setting this bit is a workaround.
+ 	 */
+-	isp->saved_regs.csi_rcomp_config |= MRFLD_PCI_CSI_HS_OVR_CLK_GATE_ON_UPDATE;
+-	pci_read_config_dword(pdev, MRFLD_PCI_CSI_AFE_TRIM_CONTROL,
+-			      &isp->saved_regs.csi_afe_dly);
+-	pci_read_config_dword(pdev, MRFLD_PCI_CSI_CONTROL,
+-			      &isp->saved_regs.csi_control);
++	regs.csi_rcomp_config |= MRFLD_PCI_CSI_HS_OVR_CLK_GATE_ON_UPDATE;
++
+ 	if (isp->media_dev.hw_revision >=
+ 	    (ATOMISP_HW_REVISION_ISP2401 << ATOMISP_HW_REVISION_SHIFT))
+-		isp->saved_regs.csi_control |= MRFLD_PCI_CSI_CONTROL_PARPATHEN;
++		regs.csi_control |= MRFLD_PCI_CSI_CONTROL_PARPATHEN;
+ 	/*
+ 	 * On CHT CSI_READY bit should be enabled before stream on
+ 	 */
+ 	if (IS_CHT && (isp->media_dev.hw_revision >= ((ATOMISP_HW_REVISION_ISP2401 <<
+ 		       ATOMISP_HW_REVISION_SHIFT) | ATOMISP_HW_STEPPING_B0)))
+-		isp->saved_regs.csi_control |= MRFLD_PCI_CSI_CONTROL_CSI_READY;
+-	pci_read_config_dword(pdev, MRFLD_PCI_CSI_AFE_RCOMP_CONTROL,
+-			      &isp->saved_regs.csi_afe_rcomp_config);
+-	pci_read_config_dword(pdev, MRFLD_PCI_CSI_AFE_HS_CONTROL,
+-			      &isp->saved_regs.csi_afe_hs_control);
+-	pci_read_config_dword(pdev, MRFLD_PCI_CSI_DEADLINE_CONTROL,
+-			      &isp->saved_regs.csi_deadline_control);
++		regs.csi_control |= MRFLD_PCI_CSI_CONTROL_CSI_READY;
++
++	isp->saved_regs = regs;
+ 	return 0;
+ }
+ 
+ static int atomisp_restore_iunit_reg(struct atomisp_device *isp)
+ {
+ 	struct pci_dev *pdev = to_pci_dev(isp->dev);
++	int ret;
+ 
+ 	dev_dbg(isp->dev, "%s\n", __func__);
+ 
+-	pci_write_config_word(pdev, PCI_COMMAND, isp->saved_regs.pcicmdsts);
+-	pci_write_config_dword(pdev, PCI_BASE_ADDRESS_0, isp->saved_regs.ispmmadr);
+-	pci_write_config_dword(pdev, PCI_MSI_CAPID, isp->saved_regs.msicap);
+-	pci_write_config_dword(pdev, PCI_MSI_ADDR, isp->saved_regs.msi_addr);
+-	pci_write_config_word(pdev, PCI_MSI_DATA, isp->saved_regs.msi_data);
+-	pci_write_config_byte(pdev, PCI_INTERRUPT_LINE, isp->saved_regs.intr);
+-	pci_write_config_dword(pdev, PCI_INTERRUPT_CTRL, isp->saved_regs.interrupt_control);
+-	pci_write_config_dword(pdev, PCI_I_CONTROL, isp->saved_regs.i_control);
+-
+-	pci_write_config_dword(pdev, MRFLD_PCI_PMCS, isp->saved_regs.pmcs);
+-	pci_write_config_dword(pdev, MRFLD_PCI_CSI_ACCESS_CTRL_VIOL,
++	ret = pci_write_config_word(pdev, PCI_COMMAND, isp->saved_regs.pcicmdsts);
++	if (ret)
++		return pcibios_err_to_errno(ret);
++	ret = pci_write_config_dword(pdev, PCI_BASE_ADDRESS_0, isp->saved_regs.ispmmadr);
++	if (ret)
++		return pcibios_err_to_errno(ret);
++	ret = pci_write_config_dword(pdev, PCI_MSI_CAPID, isp->saved_regs.msicap);
++	if (ret)
++		return pcibios_err_to_errno(ret);
++	ret = pci_write_config_dword(pdev, PCI_MSI_ADDR, isp->saved_regs.msi_addr);
++	if (ret)
++		return pcibios_err_to_errno(ret);
++	ret = pci_write_config_word(pdev, PCI_MSI_DATA, isp->saved_regs.msi_data);
++	if (ret)
++		return pcibios_err_to_errno(ret);
++	ret = pci_write_config_byte(pdev, PCI_INTERRUPT_LINE, isp->saved_regs.intr);
++	if (ret)
++		return pcibios_err_to_errno(ret);
++	ret = pci_write_config_dword(pdev, PCI_INTERRUPT_CTRL, isp->saved_regs.interrupt_control);
++	if (ret)
++		return pcibios_err_to_errno(ret);
++	ret = pci_write_config_dword(pdev, PCI_I_CONTROL, isp->saved_regs.i_control);
++	if (ret)
++		return pcibios_err_to_errno(ret);
++
++	ret = pci_write_config_dword(pdev, MRFLD_PCI_PMCS, isp->saved_regs.pmcs);
++	if (ret)
++		return pcibios_err_to_errno(ret);
++	ret = pci_write_config_dword(pdev, MRFLD_PCI_CSI_ACCESS_CTRL_VIOL,
+ 			       isp->saved_regs.csi_access_viol);
+-	pci_write_config_dword(pdev, MRFLD_PCI_CSI_RCOMP_CONTROL,
++	if (ret)
++		return pcibios_err_to_errno(ret);
++	ret = pci_write_config_dword(pdev, MRFLD_PCI_CSI_RCOMP_CONTROL,
+ 			       isp->saved_regs.csi_rcomp_config);
+-	pci_write_config_dword(pdev, MRFLD_PCI_CSI_AFE_TRIM_CONTROL,
++	if (ret)
++		return pcibios_err_to_errno(ret);
++	ret = pci_write_config_dword(pdev, MRFLD_PCI_CSI_AFE_TRIM_CONTROL,
+ 			       isp->saved_regs.csi_afe_dly);
+-	pci_write_config_dword(pdev, MRFLD_PCI_CSI_CONTROL,
++	if (ret)
++		return pcibios_err_to_errno(ret);
++	ret = pci_write_config_dword(pdev, MRFLD_PCI_CSI_CONTROL,
+ 			       isp->saved_regs.csi_control);
+-	pci_write_config_dword(pdev, MRFLD_PCI_CSI_AFE_RCOMP_CONTROL,
++	if (ret)
++		return pcibios_err_to_errno(ret);
++	ret = pci_write_config_dword(pdev, MRFLD_PCI_CSI_AFE_RCOMP_CONTROL,
+ 			       isp->saved_regs.csi_afe_rcomp_config);
+-	pci_write_config_dword(pdev, MRFLD_PCI_CSI_AFE_HS_CONTROL,
++	if (ret)
++		return pcibios_err_to_errno(ret);
++	ret = pci_write_config_dword(pdev, MRFLD_PCI_CSI_AFE_HS_CONTROL,
+ 			       isp->saved_regs.csi_afe_hs_control);
+-	pci_write_config_dword(pdev, MRFLD_PCI_CSI_DEADLINE_CONTROL,
++	if (ret)
++		return pcibios_err_to_errno(ret);
++	ret = pci_write_config_dword(pdev, MRFLD_PCI_CSI_DEADLINE_CONTROL,
+ 			       isp->saved_regs.csi_deadline_control);
++	if (ret)
++		return pcibios_err_to_errno(ret);
+ 
+ 	/*
+ 	 * for MRFLD, Software/firmware needs to write a 1 to bit0
+@@ -442,6 +508,7 @@ static int atomisp_mrfld_pre_power_down(struct atomisp_device *isp)
+ {
+ 	struct pci_dev *pdev = to_pci_dev(isp->dev);
+ 	u32 irq;
++	int ret;
+ 	unsigned long flags;
+ 
+ 	spin_lock_irqsave(&isp->lock, flags);
+@@ -452,11 +519,17 @@ static int atomisp_mrfld_pre_power_down(struct atomisp_device *isp)
+ 	 * So, here we need to check if there is any pending
+ 	 * IRQ, if so, waiting for it to be served
+ 	 */
+-	pci_read_config_dword(pdev, PCI_INTERRUPT_CTRL, &irq);
++	ret = pcibios_err_to_errno(pci_read_config_dword(pdev, PCI_INTERRUPT_CTRL, &irq));
++	if (ret)
++		goto out_unlock;
+ 	irq &= BIT(INTR_IIR);
+-	pci_write_config_dword(pdev, PCI_INTERRUPT_CTRL, irq);
++	ret = pcibios_err_to_errno(pci_write_config_dword(pdev, PCI_INTERRUPT_CTRL, irq));
++	if (ret)
++		goto out_unlock;
+ 
+-	pci_read_config_dword(pdev, PCI_INTERRUPT_CTRL, &irq);
++	ret = pcibios_err_to_errno(pci_read_config_dword(pdev, PCI_INTERRUPT_CTRL, &irq));
++	if (ret)
++		goto out_unlock;
+ 	if (!(irq & BIT(INTR_IIR)))
+ 		goto done;
+ 
+@@ -466,14 +539,20 @@ static int atomisp_mrfld_pre_power_down(struct atomisp_device *isp)
+ 		dev_err(isp->dev,
+ 			"%s: fail to clear isp interrupt status reg=0x%x\n",
+ 			__func__, irq);
+-		spin_unlock_irqrestore(&isp->lock, flags);
+-		return -EAGAIN;
++		ret = -EAGAIN;
++		goto out_unlock;
+ 	} else {
+-		pci_read_config_dword(pdev, PCI_INTERRUPT_CTRL, &irq);
++		ret = pcibios_err_to_errno(pci_read_config_dword(pdev, PCI_INTERRUPT_CTRL, &irq));
++		if (ret)
++			goto out_unlock;
+ 		irq &= BIT(INTR_IIR);
+-		pci_write_config_dword(pdev, PCI_INTERRUPT_CTRL, irq);
++		ret = pcibios_err_to_errno(pci_write_config_dword(pdev, PCI_INTERRUPT_CTRL, irq));
++		if (ret)
++			goto out_unlock;
+ 
+-		pci_read_config_dword(pdev, PCI_INTERRUPT_CTRL, &irq);
++		ret = pcibios_err_to_errno(pci_read_config_dword(pdev, PCI_INTERRUPT_CTRL, &irq));
++		if (ret)
++			goto out_unlock;
+ 		if (!(irq & BIT(INTR_IIR))) {
+ 			atomisp_css2_hw_store_32(MRFLD_INTR_ENABLE_REG, 0x0);
+ 			goto done;
+@@ -481,8 +560,8 @@ static int atomisp_mrfld_pre_power_down(struct atomisp_device *isp)
+ 		dev_err(isp->dev,
+ 			"%s: error in iunit interrupt. status reg=0x%x\n",
+ 			__func__, irq);
+-		spin_unlock_irqrestore(&isp->lock, flags);
+-		return -EAGAIN;
++		ret = -EAGAIN;
++		goto out_unlock;
+ 	}
+ done:
+ 	/*
+@@ -492,39 +571,40 @@ done:
+ 	 * to IIR. It could block subsequent interrupt messages.
+ 	 * HW sighting:4568410.
+ 	 */
+-	pci_read_config_dword(pdev, PCI_INTERRUPT_CTRL, &irq);
++	ret = pcibios_err_to_errno(pci_read_config_dword(pdev, PCI_INTERRUPT_CTRL, &irq));
++	if (ret)
++		goto out_unlock;
+ 	irq &= ~BIT(INTR_IER);
+-	pci_write_config_dword(pdev, PCI_INTERRUPT_CTRL, irq);
++	ret = pcibios_err_to_errno(pci_write_config_dword(pdev, PCI_INTERRUPT_CTRL, irq));
++	if (ret)
++		goto out_unlock;
+ 
+-	atomisp_msi_irq_uninit(isp);
++	ret = atomisp_msi_irq_uninit(isp);
++	if (ret)
++		goto out_unlock;
+ 	atomisp_freq_scaling(isp, ATOMISP_DFS_MODE_LOW, true);
++	ret = 0;
++out_unlock:
+ 	spin_unlock_irqrestore(&isp->lock, flags);
+-
+-	return 0;
++	return ret;
+ }
+ 
+ /*
+  * WA for DDR DVFS enable/disable
+  * By default, ISP will force DDR DVFS 1600MHz before disable DVFS
+  */
+-static void punit_ddr_dvfs_enable(bool enable)
++static int punit_ddr_dvfs_enable(bool enable)
+ {
+-	int reg;
+-
+-	iosf_mbi_read(BT_MBI_UNIT_PMC, MBI_REG_READ, MRFLD_ISPSSDVFS, &reg);
+-	if (enable) {
+-		reg &= ~(MRFLD_BIT0 | MRFLD_BIT1);
+-	} else {
+-		reg |= MRFLD_BIT1;
+-		reg &= ~(MRFLD_BIT0);
+-	}
+-	iosf_mbi_write(BT_MBI_UNIT_PMC, MBI_REG_WRITE, MRFLD_ISPSSDVFS, reg);
++	/* Keep the RMW under one mailbox lock and never consume a failed read. */
++	return iosf_mbi_modify(BT_MBI_UNIT_PMC, MBI_REG_READ, MRFLD_ISPSSDVFS,
++			       enable ? 0 : MRFLD_BIT1, MRFLD_BIT0 | MRFLD_BIT1);
+ }
+ 
+ static int atomisp_mrfld_power(struct atomisp_device *isp, bool enable)
+ {
+ 	struct pci_dev *pdev = to_pci_dev(isp->dev);
+ 	unsigned long timeout;
++	int ret;
+ 	u32 val = enable ? MRFLD_ISPSSPM0_IUNIT_POWER_ON :
+ 			   MRFLD_ISPSSPM0_IUNIT_POWER_OFF;
+ 
+@@ -532,17 +612,29 @@ static int atomisp_mrfld_power(struct atomisp_device *isp, bool enable)
+ 
+ 	/* WA for P-Unit, if DVFS enabled, ISP timeout observed */
+ 	if (IS_CHT && enable && !isp->pm_only) {
+-		punit_ddr_dvfs_enable(false);
++		ret = punit_ddr_dvfs_enable(false);
++		if (ret) {
++			dev_err(isp->dev, "Failed to disable DDR DVFS: %d\n", ret);
++			return ret;
++		}
+ 		msleep(20);
+ 	}
+ 
+ 	/* Write to ISPSSPM0 bit[1:0] to power on/off the IUNIT */
+-	iosf_mbi_modify(BT_MBI_UNIT_PMC, MBI_REG_READ, MRFLD_ISPSSPM0,
+-			val, MRFLD_ISPSSPM0_ISPSSC_MASK);
++	ret = iosf_mbi_modify(BT_MBI_UNIT_PMC, MBI_REG_READ, MRFLD_ISPSSPM0,
++			      val, MRFLD_ISPSSPM0_ISPSSC_MASK);
++	if (ret) {
++		dev_err(isp->dev, "IUNIT power request failed: %d\n", ret);
++		return ret;
++	}
+ 
+ 	/* WA:Enable DVFS */
+-	if (IS_CHT && !enable && !isp->pm_only)
+-		punit_ddr_dvfs_enable(true);
++	if (IS_CHT && !enable && !isp->pm_only) {
++		ret = punit_ddr_dvfs_enable(true);
++		if (ret)
++			dev_warn(isp->dev, "Failed to enable DDR DVFS: %d\n", ret);
++		/* The off request is live: still observe its power acknowledgment. */
++	}
+ 
+ 	/*
+ 	 * There should be no IUNIT access while power-down is
+@@ -555,7 +647,12 @@ static int atomisp_mrfld_power(struct atomisp_device *isp, bool enable)
+ 		u32 tmp;
+ 
+ 		/* Wait until ISPSSPM0 bit[25:24] shows the right value */
+-		iosf_mbi_read(BT_MBI_UNIT_PMC, MBI_REG_READ, MRFLD_ISPSSPM0, &tmp);
++		ret = iosf_mbi_read(BT_MBI_UNIT_PMC, MBI_REG_READ,
++				    MRFLD_ISPSSPM0, &tmp);
++		if (ret) {
++			dev_err(isp->dev, "IUNIT power status read failed: %d\n", ret);
++			return ret;
++		}
+ 		tmp = (tmp >> MRFLD_ISPSSPM0_ISPSSS_OFFSET) & MRFLD_ISPSSPM0_ISPSSC_MASK;
+ 		if (tmp == val) {
+ 			trace_ipu_cstate(enable);
+@@ -582,7 +679,9 @@ int atomisp_power_off(struct device *dev)
+ 	u32 reg;
+ 
+ 	if (isp->pm_only) {
+-		pci_write_config_dword(pdev, PCI_INTERRUPT_CTRL, 0);
++		ret = pcibios_err_to_errno(pci_write_config_dword(pdev, PCI_INTERRUPT_CTRL, 0));
++		if (ret)
++			return ret;
+ 	} else {
+ 		atomisp_css_uninit(isp);
+ 
+@@ -596,13 +695,25 @@ int atomisp_power_off(struct device *dev)
+ 	 * MRFLD HW design need all CSI ports are disabled before
+ 	 * powering down the IUNIT.
+ 	 */
+-	pci_read_config_dword(pdev, MRFLD_PCI_CSI_CONTROL, &reg);
++	ret = pcibios_err_to_errno(pci_read_config_dword(pdev, MRFLD_PCI_CSI_CONTROL, &reg));
++	if (ret)
++		return ret;
+ 	reg |= MRFLD_ALL_CSI_PORTS_OFF_MASK;
+-	pci_write_config_dword(pdev, MRFLD_PCI_CSI_CONTROL, reg);
++	ret = pcibios_err_to_errno(pci_write_config_dword(pdev, MRFLD_PCI_CSI_CONTROL, reg));
++	if (ret)
++		return ret;
++
++	ret = pci_save_state(pdev);
++	if (ret)
++		return ret;
+ 
++	ret = atomisp_mrfld_power(isp, false);
++	if (ret)
++		return ret;
++
++	/* Keep the latency constraint until power-off is acknowledged. */
+ 	cpu_latency_qos_update_request(&isp->pm_qos, PM_QOS_DEFAULT_VALUE);
+-	pci_save_state(pdev);
+-	return atomisp_mrfld_power(isp, false);
++	return 0;
+ }
+ 
+ int atomisp_power_on(struct device *dev)
+@@ -622,8 +733,13 @@ int atomisp_power_on(struct device *dev)
+ 		return 0;
+ 
+ 	/*restore register values for iUnit and iUnitPHY registers*/
+-	if (isp->saved_regs.pcicmdsts)
+-		atomisp_restore_iunit_reg(isp);
++	if (isp->saved_regs.pcicmdsts) {
++		ret = atomisp_restore_iunit_reg(isp);
++		if (ret) {
++			dev_err(isp->dev, "Failed to restore IUNIT registers: %d\n", ret);
++			return ret;
++		}
++	}
+ 
+ 	atomisp_freq_scaling(isp, ATOMISP_DFS_MODE_LOW, true);
+ 
+@@ -635,6 +751,7 @@ static int atomisp_suspend(struct device *dev)
+ 	struct atomisp_device *isp = (struct atomisp_device *)
+ 				     dev_get_drvdata(dev);
+ 	unsigned long flags;
++	int ret;
+ 
+ 	/* FIXME: Suspend is not supported by sensors. Abort if streaming. */
+ 	spin_lock_irqsave(&isp->lock, flags);
+@@ -645,7 +762,11 @@ static int atomisp_suspend(struct device *dev)
+ 	}
+ 	spin_unlock_irqrestore(&isp->lock, flags);
+ 
+-	pm_runtime_resume(dev);
++	ret = pm_runtime_resume(dev);
++	if (ret < 0) {
++		dev_err(dev, "Failed to resume ISP for system suspend: %d\n", ret);
++		return ret;
++	}
+ 
+ 	isp->asd.recreate_streams_on_resume = isp->asd.stream_prepared;
+ 	atomisp_destroy_pipes_stream(&isp->asd);
+@@ -698,7 +819,7 @@ int atomisp_csi_lane_config(struct atomisp_device *isp)
+ 
+ 	unsigned int i, j;
+ 	u32 csi_control;
+-	int nportconfigs;
++	int nportconfigs, ret;
+ 	u32 port_config_mask;
+ 	int port3_lanes_shift;
+ 
+@@ -742,7 +863,13 @@ int atomisp_csi_lane_config(struct atomisp_device *isp)
+ 		return -EINVAL;
+ 	}
+ 
+-	pci_read_config_dword(pdev, MRFLD_PCI_CSI_CONTROL, &csi_control);
++	ret = pcibios_err_to_errno(pci_read_config_dword(pdev, MRFLD_PCI_CSI_CONTROL,
++						       &csi_control));
++	if (ret)
++		return ret;
++	if (PCI_POSSIBLE_ERROR(csi_control))
++		return -ENODEV;
++
+ 	csi_control &= ~port_config_mask;
+ 	csi_control |= (portconfigs[i].code << MRFLD_PORT_CONFIGCODE_SHIFT)
+ 		       | (portconfigs[i].lanes[0] ? 0 : (1 << MRFLD_PORT1_ENABLE_SHIFT))
+@@ -752,7 +879,10 @@ int atomisp_csi_lane_config(struct atomisp_device *isp)
+ 		       | (((1 << portconfigs[i].lanes[1]) - 1) << MRFLD_PORT2_LANES_SHIFT)
+ 		       | (((1 << portconfigs[i].lanes[2]) - 1) << port3_lanes_shift);
+ 
+-	pci_write_config_dword(pdev, MRFLD_PCI_CSI_CONTROL, csi_control);
++	ret = pcibios_err_to_errno(pci_write_config_dword(pdev, MRFLD_PCI_CSI_CONTROL,
++							csi_control));
++	if (ret)
++		return ret;
+ 
+ 	dev_dbg(isp->dev,
+ 		"%s: the portconfig is %d-%d-%d, CSI_CONTROL is 0x%08X\n",
+@@ -807,6 +937,8 @@ static void atomisp_unregister_entities(struct atomisp_device *isp)
+ 	struct v4l2_subdev *sd, *next;
+ 
+ 	atomisp_subdev_unregister_entities(&isp->asd);
++	v4l2_async_nf_cleanup(&isp->notifier);
++
+ 	for (i = 0; i < ATOMISP_CAMERA_NR_PORTS; i++)
+ 		atomisp_mipi_csi2_unregister_entities(&isp->csi2_port[i]);
+ 
+@@ -873,6 +1005,7 @@ subdev_register_failed:
+ 	for (i = 0; i < ATOMISP_CAMERA_NR_PORTS; i++)
+ 		atomisp_mipi_csi2_unregister_entities(&isp->csi2_port[i]);
+ csi_and_subdev_probe_failed:
++	v4l2_async_nf_cleanup(&isp->notifier);
+ 	v4l2_device_unregister(&isp->v4l2_dev);
+ v4l2_device_failed:
+ 	media_device_unregister(&isp->media_dev);
+@@ -1407,8 +1540,12 @@ static int atomisp_pci_probe(struct pci_dev *pdev, const struct pci_device_id *i
+ 
+ 	INIT_WORK(&isp->assert_recovery_work, atomisp_assert_recovery_work);
+ 
+-	/* save the iunit context only once after all the values are init'ed. */
+-	atomisp_save_iunit_reg(isp);
++	/* Save the IUNIT context once, after setting up the CSI lanes. */
++	err = atomisp_save_iunit_reg(isp);
++	if (err) {
++		dev_err(&pdev->dev, "Failed to save IUNIT registers: %d\n", err);
++		goto error_unregister_entities;
++	}
+ 
+ 	/* Init ISP memory management */
+ 	hmm_init();
+@@ -1417,7 +1554,7 @@ static int atomisp_pci_probe(struct pci_dev *pdev, const struct pci_device_id *i
+ 					atomisp_isr, atomisp_isr_thread,
+ 					IRQF_SHARED, "isp_irq", isp);
+ 	if (err)
+-		goto error_unregister_entities;
++		goto error_hmm_cleanup;
+ 
+ 	/* Load firmware into ISP memory */
+ 	err = atomisp_css_load_firmware(isp);
+@@ -1445,13 +1582,15 @@ error_unload_firmware:
+ 	ia_css_unload_firmware();
+ error_free_irq:
+ 	devm_free_irq(&pdev->dev, pdev->irq, isp);
+-error_unregister_entities:
++error_hmm_cleanup:
+ 	hmm_cleanup();
++error_unregister_entities:
+ 	atomisp_unregister_entities(isp);
+ error_uninitialize_modules:
+ 	atomisp_uninitialize_modules(isp);
+ error_irq_uninit:
+-	atomisp_msi_irq_uninit(isp);
++	if (atomisp_msi_irq_uninit(isp))
++		dev_warn(isp->dev, "Failed to disable ISP MSI/bus mastering during cleanup\n");
+ 	pci_free_irq_vectors(pdev);
+ error_release_firmware:
+ 	release_firmware(isp->firmware);
+@@ -1462,6 +1601,10 @@ static void atomisp_pci_remove(struct pci_dev *pdev)
+ {
+ 	struct atomisp_device *isp = pci_get_drvdata(pdev);
+ 
++	/* Stop asynchronous sensor callbacks before releasing any ISP state. */
++	if (!isp->pm_only)
++		v4l2_async_nf_unregister(&isp->notifier);
++
+ 	atomisp_pm_uninit(isp);
+ 
+ 	if (isp->pm_only)
+@@ -1475,7 +1618,8 @@ static void atomisp_pci_remove(struct pci_dev *pdev)
+ 
+ 	atomisp_unregister_entities(isp);
+ 	atomisp_uninitialize_modules(isp);
+-	atomisp_msi_irq_uninit(isp);
++	if (atomisp_msi_irq_uninit(isp))
++		dev_warn(isp->dev, "Failed to disable ISP MSI/bus mastering during cleanup\n");
+ 	pci_free_irq_vectors(pdev);
+ }
+ 
+diff --git a/drivers/staging/media/atomisp/pci/hmm/hmm.c b/drivers/staging/media/atomisp/pci/hmm/hmm.c
+index f998b57f90c4de481b8c027423da0f831d2511ee..ff49d59219db7709374813f1288e0d8d581f95b3 100644
+--- a/drivers/staging/media/atomisp/pci/hmm/hmm.c
++++ b/drivers/staging/media/atomisp/pci/hmm/hmm.c
+@@ -226,7 +226,8 @@ static int load_and_flush(ia_css_ptr virt, void *data, unsigned int bytes)
+ 		void *src = bo->vmap_addr;
+ 
+ 		src += (virt - bo->start);
+-		memcpy(data, src, bytes);
++		if (data)
++			memcpy(data, src, bytes);
+ 		if (bo->status & HMM_BO_VMAPED_CACHED)
+ 			clflush_cache_range(src, bytes);
+ 	} else {
+@@ -238,7 +239,8 @@ static int load_and_flush(ia_css_ptr virt, void *data, unsigned int bytes)
+ 		else
+ 			vptr = vptr + (virt - bo->start);
+ 
+-		memcpy(data, vptr, bytes);
++		if (data)
++			memcpy(data, vptr, bytes);
+ 		clflush_cache_range(vptr, bytes);
+ 		hmm_bo_vunmap(bo);
+ 	}
+diff --git a/drivers/staging/media/atomisp/pci/ia_css_input_port.h b/drivers/staging/media/atomisp/pci/ia_css_input_port.h
+index f138dfa8f6b245ecf425b7fce88d3b928e98dbfe..c5bf939d4eae3feb9912234c76f5539ffa445f03 100644
+--- a/drivers/staging/media/atomisp/pci/ia_css_input_port.h
++++ b/drivers/staging/media/atomisp/pci/ia_css_input_port.h
+@@ -21,6 +21,9 @@
+ #define	IA_CSS_CSI2_PORT_1LANE MIPI_PORT1_ID
+ #define	IA_CSS_CSI2_PORT_2LANE MIPI_PORT2_ID
+ 
++/* Legacy receiver count when the source does not report a link frequency. */
++#define IA_CSS_DEFAULT_PORT_RXCOUNT 0x04040404U
++
+ /* The CSI2 interface supports 2 types of compression or can
+  *  be run without compression.
+  */
+diff --git a/drivers/staging/media/atomisp/pci/isp/kernels/dp/dp_1.0/ia_css_dp.host.c b/drivers/staging/media/atomisp/pci/isp/kernels/dp/dp_1.0/ia_css_dp.host.c
+index 98144a1a9db445055842f37b4552cfcd43889db8..97e280e814948e1dc882e6dbcd98ef7363af1fde 100644
+--- a/drivers/staging/media/atomisp/pci/isp/kernels/dp/dp_1.0/ia_css_dp.host.c
++++ b/drivers/staging/media/atomisp/pci/isp/kernels/dp/dp_1.0/ia_css_dp.host.c
+@@ -4,6 +4,10 @@
+  * Copyright (c) 2015, Intel Corporation.
+  */
+ 
++#include <linux/bug.h>
++#include <linux/limits.h>
++#include <linux/math64.h>
++
+ #include "ia_css_types.h"
+ #include "sh_css_defs.h"
+ #include "ia_css_debug.h"
+@@ -33,18 +37,28 @@ const struct ia_css_dp_config default_dp_config = {
+ 	32768
+ };
+ 
++static unsigned int
++ia_css_dp_encode_coefficient(u32 gain, u32 numerator, u32 denominator)
++{
++	u64 coefficient;
++
++	/* Invalid userspace/firmware WB gains must not crash the kernel. */
++	if (WARN_ON_ONCE(!denominator))
++		denominator = 1U << 15;
++
++	coefficient = div64_u64((u64)gain * numerator, denominator);
++	if (coefficient > U32_MAX)
++		coefficient = U32_MAX;
++
++	return uDIGIT_FITTING((u32)coefficient, 8, SH_CSS_DP_GAIN_SHIFT);
++}
++
+ void
+ ia_css_dp_encode(
+     struct sh_css_isp_dp_params *to,
+     const struct ia_css_dp_config *from,
+     unsigned int size)
+ {
+-	int gain = from->gain;
+-	int gr   = from->gr;
+-	int r    = from->r;
+-	int b    = from->b;
+-	int gb   = from->gb;
+-
+ 	(void)size;
+ 	to->threshold_single =
+ 	    SH_CSS_BAYER_MAXVAL;
+@@ -54,21 +68,21 @@ ia_css_dp_encode(
+ 	    uDIGIT_FITTING(from->gain, 8, SH_CSS_DP_GAIN_SHIFT);
+ 
+ 	to->coef_rr_gr =
+-	    uDIGIT_FITTING(gain * gr / r, 8, SH_CSS_DP_GAIN_SHIFT);
++	    ia_css_dp_encode_coefficient(from->gain, from->gr, from->r);
+ 	to->coef_rr_gb =
+-	    uDIGIT_FITTING(gain * gb / r, 8, SH_CSS_DP_GAIN_SHIFT);
++	    ia_css_dp_encode_coefficient(from->gain, from->gb, from->r);
+ 	to->coef_bb_gb =
+-	    uDIGIT_FITTING(gain * gb / b, 8, SH_CSS_DP_GAIN_SHIFT);
++	    ia_css_dp_encode_coefficient(from->gain, from->gb, from->b);
+ 	to->coef_bb_gr =
+-	    uDIGIT_FITTING(gain * gr / b, 8, SH_CSS_DP_GAIN_SHIFT);
++	    ia_css_dp_encode_coefficient(from->gain, from->gr, from->b);
+ 	to->coef_gr_rr =
+-	    uDIGIT_FITTING(gain * r / gr, 8, SH_CSS_DP_GAIN_SHIFT);
++	    ia_css_dp_encode_coefficient(from->gain, from->r, from->gr);
+ 	to->coef_gr_bb =
+-	    uDIGIT_FITTING(gain * b / gr, 8, SH_CSS_DP_GAIN_SHIFT);
++	    ia_css_dp_encode_coefficient(from->gain, from->b, from->gr);
+ 	to->coef_gb_bb =
+-	    uDIGIT_FITTING(gain * b / gb, 8, SH_CSS_DP_GAIN_SHIFT);
++	    ia_css_dp_encode_coefficient(from->gain, from->b, from->gb);
+ 	to->coef_gb_rr =
+-	    uDIGIT_FITTING(gain * r / gb, 8, SH_CSS_DP_GAIN_SHIFT);
++	    ia_css_dp_encode_coefficient(from->gain, from->r, from->gb);
+ }
+ 
+ void
+diff --git a/drivers/staging/media/atomisp/pci/sh_css.c b/drivers/staging/media/atomisp/pci/sh_css.c
+index 4a182dc384caf3e17ffc370bdc84fceb42267d1a..51ec865c9fa63cc68066f29cc8a71f5b06d9757f 100644
+--- a/drivers/staging/media/atomisp/pci/sh_css.c
++++ b/drivers/staging/media/atomisp/pci/sh_css.c
+@@ -3848,6 +3848,12 @@ static enum ia_css_event_type convert_event_sp_to_host_domain[] = {
+ 	0,					/* error if sp passes  SH_CSS_SP_EVENT_NR_OF_TYPES as a valid event. */
+ };
+ 
++static bool ia_css_is_valid_psys_event(u8 event_type)
++{
++	return event_type < ARRAY_SIZE(convert_event_sp_to_host_domain) &&
++	       convert_event_sp_to_host_domain[event_type];
++}
++
+ int
+ ia_css_dequeue_psys_event(struct ia_css_event *event)
+ {
+@@ -3887,6 +3893,10 @@ ia_css_dequeue_psys_event(struct ia_css_event *event)
+ 	 * contains the sp event type. This is converted to a host enum.
+ 	 * TODO: can this enum conversion be eliminated
+ 	 */
++	if (!ia_css_is_valid_psys_event(payload[0])) {
++		IA_CSS_ERROR("Invalid PSYS event type %u", payload[0]);
++		return -EPROTO;
++	}
+ 	event->type = convert_event_sp_to_host_domain[payload[0]];
+ 	/* Some sane default values since not all events use all fields. */
+ 	event->pipe = NULL;
+@@ -3920,6 +3930,10 @@ ia_css_dequeue_psys_event(struct ia_css_event *event)
+ 		}
+ 		ia_css_bufq_enqueue_psys_event(
+ 		    IA_CSS_PSYS_SW_EVENT_EVENT_DEQUEUED, 0, 0, 0);
++		if (!ia_css_is_valid_psys_event(payload[0])) {
++			IA_CSS_ERROR("Invalid PSYS event type %u", payload[0]);
++			return -EPROTO;
++		}
+ 		event->type = convert_event_sp_to_host_domain[payload[0]];
+ 		/* It's a timer */
+ 		if (event->type == IA_CSS_EVENT_TYPE_TIMER) {
+@@ -7481,7 +7495,7 @@ void ia_css_stream_config_defaults(struct ia_css_stream_config *stream_config)
+ 	 * This field used to be hardcoded within CSS but this has now
+ 	 * been moved to the stream_config struct.
+ 	 */
+-	stream_config->source.port.rxcount = 0x04040404;
++	stream_config->source.port.rxcount = IA_CSS_DEFAULT_PORT_RXCOUNT;
+ }
+ 
+ int ia_css_pipe_create(const struct ia_css_pipe_config *config,
+diff --git a/include/media/v4l2-subdev.h b/include/media/v4l2-subdev.h
+index 5796e52678b9087fc7583c4fd69dc4e1f9fb8f18..e3ad49a5fdb9e4045400623437875771475dd914 100644
+--- a/include/media/v4l2-subdev.h
++++ b/include/media/v4l2-subdev.h
+@@ -753,6 +753,12 @@ struct v4l2_subdev_client_info {
+  * @enum_frame_interval: callback for VIDIOC_SUBDEV_ENUM_FRAME_INTERVAL() ioctl
+  *			 handler code.
+  *
++ * @get_frame_interval_range: report the exact stepwise interval range for the
++ *			      pad and stream in the supplied, locked TRY state.
++ *			      This optional kernel-only operation is for bridges
++ *			      implementing VIDIOC_ENUM_FRAMEINTERVALS; it must
++ *			      not change the state, hardware, or controls.
++ *
+  * @get_fmt: callback for VIDIOC_SUBDEV_G_FMT() ioctl handler code.
+  *
+  * @set_fmt: callback for VIDIOC_SUBDEV_S_FMT() ioctl handler code. The ci
+@@ -853,6 +859,10 @@ struct v4l2_subdev_pad_ops {
+ 	int (*enum_frame_interval)(struct v4l2_subdev *sd,
+ 				   struct v4l2_subdev_state *state,
+ 				   struct v4l2_subdev_frame_interval_enum *fie);
++	int (*get_frame_interval_range)(struct v4l2_subdev *sd,
++					struct v4l2_subdev_state *state,
++					u32 pad, u32 stream,
++					struct v4l2_frmival_stepwise *range);
+ 	int (*get_fmt)(struct v4l2_subdev *sd,
+ 		       struct v4l2_subdev_state *state,
+ 		       struct v4l2_subdev_format *format);

@@ -1,0 +1,10 @@
+i2c-fallback-host
+bq27520-status
+bq2589x-usb-type-host
+rt5659-swnode-host
+rt5659-links-host
+dwc3-suspend-error-host
+dwc3-gadget-start-host
+t4ka3-start-host
+ov5693-crop-host
+csi-ready-host
