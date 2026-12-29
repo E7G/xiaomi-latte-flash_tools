@@ -29,6 +29,13 @@ jobs:
         run: bash kernel/mainline/build.sh
       - name: Check menu rendering and boot this kernel without AVX or BMI
         run: |
+          cfg=("$WORK"/package.*/artifacts/config-7.4.0-mipad2-ml1)
+          test -s "$cfg"
+          { cat "$cfg"; echo CONFIG_X86_NATIVE_CPU=y; } > "$WORK/native.cfg"
+          if sh kernel/mainline/tools/config.sh "$WORK/native.cfg" mainline-7.4 >/dev/null; then
+            echo "::error::accepted a host-native kernel" >&2
+            exit 1
+          fi
           bash kernel/mainline/tools/test-menu.sh
           bash kernel/mainline/tools/boot-vm.sh "$WORK"/package.*/artifacts "$WORK/efi"
       - uses: actions/upload-artifact@v4

@@ -135,7 +135,16 @@ fi
 
 # Keep upstream x86-64 baseline and the tablet boot path.
 need "CONFIG_X86_64=y"
-need "# CONFIG_X86_NATIVE_CPU is not set"
+# arch/x86/Kconfig.cpu hides X86_NATIVE_CPU with Clang < 19.1.
+# Reject any assignment, even if a duplicate "not set" line is present.
+if grep -Eq '^[[:space:]]*CONFIG_X86_NATIVE_CPU[[:space:]]*=' "$config"; then
+    printf 'FAIL CONFIG_X86_NATIVE_CPU assignment\n' >&2
+    fail=1
+elif grep -Fqx 'CONFIG_CC_HAS_MARCH_NATIVE=y' "$config"; then
+    need "# CONFIG_X86_NATIVE_CPU is not set"
+else
+    printf 'OK   CONFIG_X86_NATIVE_CPU unavailable\n'
+fi
 need "CONFIG_EFI_STUB=y"
 need "CONFIG_MODULE_SIG_ALL=y"
 need "CONFIG_MODULE_COMPRESS_ZSTD=y"
