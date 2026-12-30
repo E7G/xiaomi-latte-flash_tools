@@ -1,0 +1,87 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Run only inside the offline ML1 QEMU guest. Do not probe host hardware.
+set -euo pipefail
+[[ -e /ML1-ROOT-AT && $(uname -r) == 7.4.0-mipad2-ml1 ]]
+[[ $(cat /sys/module/module/parameters/sig_enforce) == Y ]]
+[[ $(cat /sys/class/dmi/id/product_name) == Mipad2 ]]
+[[ $(systemd-detect-virt --vm) == qemu ]]
+trap 'echo "ML1_DRIVER_FAILURE line=$LINENO" >&2' ERR
+
+# A module name lookup alone is not proof of built-in driver registration.
+# In particular, the CHT Whiskey Cove driver has no exported INT34D3
+# module alias and the FTSC1000 client is created as hid-over-i2c.
+registered() {
+    if [[ ! -d /sys/bus/$1/drivers/$2 ]]; then
+        echo "Missing registration: $1/$2" >&2
+        exit 1
+    fi
+    echo "ML1_REGISTERED=$1/$2"
+}
+registered platform cherryview-pinctrl
+registered platform i2c_designware
+registered platform sdhci-acpi
+registered i2c intel_soc_pmic_chtwc
+registered platform cht_wcove_ext_chgr
+registered platform cht_wcove_pwrsrc
+registered i2c bq25890-charger
+registered i2c bq27xxx-battery
+registered i2c i2c_hid_of
+registered hid hid-multitouch
+registered i2c lp855x
+registered i2c leds-ktd202x
+registered i2c tfa989x
+registered pci dwc3-pci
+registered platform dwc3
+
+# The GMIN helper must be present before any explicit camera loads.
+systemctl is-active --quiet systemd-modules-load.service
+[[ $(cat /sys/module/atomisp_gmin_platform/initstate) == live ]]
+echo ML1_CAMERA_PRELOAD=atomisp_gmin_platform
+
+# Explicitly replay real requests, not synthetic PCI devices. Check the
+# dependency closure before trying to load any ancillary modules by name.
+request() {
+    echo "ML1_REQUEST=$1"
+    [[ $(modprobe -R "$1") == "$2" ]]
+    modprobe "$1"
+    [[ $(cat "/sys/module/$2/initstate") == live ]]
+    registered "$3" "$4"
+}
+request platform:cht_wcove_adc intel_chtwc_adc platform cht_wcove_adc
+request platform:cht_wcove_thermal intel_pmic_chtwc_thermal platform cht_wcove_thermal
+request acpi:BCM2E9C: hci_uart serial hci_uart_bcm
+request pci:v000014E4d000043ECsv00001D72sd00001502bc02sc80i00 brcmfmac pci brcmfmac
+# BCM4356 is a WCC device in brcmfmac/pcie.c. fwvid.c requests the
+# vendor extension at probe time, not via a static depmod dependency.
+modprobe brcmfmac-wcc
+request acpi:808622A8: snd_intel_sst_acpi platform intel_sst_acpi
+request acpi:10EC5659: snd_soc_rt5659 i2c rt5659
+request platform:cht-bsw-rt5659 snd_soc_sst_cht_bsw_rt5659 platform cht-bsw-rt5659
+request pci:v00008086d000022B8sv00001D72sd00001502bc04sc80i00 atomisp pci atomisp-isp2
+request acpi:INT33BE: ov5693 i2c ov5693
+request acpi:TOSB0001: t4ka3 i2c t4ka3
+request i2c:dw9761 dw9719 i2c dw9719
+for mod in brcmutil cfg80211 brcmfmac_wcc btbcm btrtl v4l2_cci snd_soc_rl6231 \
+           snd_intel_sst_core snd_soc_sst_atom_hifi2_platform snd_soc_acpi_intel_match \
+           snd_soc_acpi snd_soc_acpi_intel_sdca_quirks snd_soc_sdca snd_intel_dspcfg; do
+    [[ $(cat "/sys/module/$mod/initstate") == live ]]
+done
+echo ML1_BOARD_DRIVERS_PASS
+
+# Exercise the rest of the package, not just those used on the board.
+for mod in veth autofs4 erofs crypto_user brcmfmac_cyw brcmfmac_bca \
+           snd_intel_sdw_acpi nft_nat nft_masq nft_chain_nat; do
+    modprobe "$mod"
+done
+declare -A loaded=()
+while read -r mod size refs deps state rest; do
+    [[ $state == Live ]]
+    loaded[$mod]=1
+done < /proc/modules
+[[ ${#loaded[@]} == 37 ]]
+while read -r mod; do
+    [[ ${loaded[$mod]:-} == 1 ]]
+    echo "ML1_REAL_ROOT_MODULE=$mod"
+done < /ml1-modules
+echo ML1_ALL_37_LIVE

@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Xiaomi Mi Pad 2: match the LPAT31 desktop accelerometer convention.
+# Leave kernel matrices, systemd hwdb and user overrides in control.
+ACTION=="remove", GOTO="latte_accel_end"
+SUBSYSTEM!="iio", GOTO="latte_accel_end"
+KERNEL!="iio:device[0-9]*", GOTO="latte_accel_end"
+ATTR{name}!="accel_3d", GOTO="latte_accel_end"
+ATTR{[dmi/id]sys_vendor}!="Xiaomi Inc", GOTO="latte_accel_end"
+ATTR{[dmi/id]product_name}!="Mipad2", GOTO="latte_accel_end"
+SUBSYSTEMS=="hid", KERNELS=="001F:8086:000[12].*", \
+  TEST=="in_accel_x_raw", TEST=="in_accel_y_raw", TEST=="in_accel_z_raw", \
+  TEST!="mount_matrix", TEST!="in_mount_matrix", TEST!="in_accel_mount_matrix", \
+  ENV{ACCEL_MOUNT_MATRIX}=="", ENV{ACCEL_MOUNT_MATRIX}="1,0,0;0,1,0;0,0,-1"
+LABEL="latte_accel_end"

@@ -1,0 +1,33 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+[[ -e /ML1-ROOT-AT ]]
+[[ $(cat /proc/1/comm) == systemd ]]
+[[ ! -e /etc/initrd-release ]]
+[[ $(uname -r) == 7.4.0-mipad2-ml1 ]]
+[[ $(cat /sys/module/module/parameters/sig_enforce) == Y ]]
+[[ $(findmnt -rn -o FSTYPE --mountpoint /) == btrfs ]]
+[[ $(findmnt -rn -o FSTYPE --mountpoint /boot) == vfat ]]
+systemctl is-active mipad2-ml1-console-return.timer
+bash /board-drivers
+# Execute only the check, not its systemd unit. Check negative arguments
+# against the very same function used by the timer, in this guest only.
+guard=/usr/local/libexec/mipad2-ml1-console-return
+lock=/var/lib/pacman/db.lck
+( set -C; : > "$lock" )
+rc=0
+bash "$guard" || rc=$?
+rm -- "$lock"
+[[ $rc == 3 ]]
+echo ML1_LOCK_REFUSED
+# A valid invocation defines check_args and returns success. Suppress its
+# stdout so only the actual service can emit the reboot request on serial.
+source "$guard" >/dev/null
+args=$(cat /proc/cmdline)
+for bad in systemd.wants=mipad2-ml1-console-return.timer systemd.unit=multi-user.target systemd.unit=rescue.target BOOT_IMAGE=other; do
+    if check_args "$args $bad"; then exit 4; fi
+done
+if check_args "${args/mipad2-ml1-console-return.timer/other.timer}"; then exit 5; fi
+if check_args "${args/ml1.trial=/other=}"; then exit 6; fi
+echo ML1_BAD_ARGS_REFUSED
+echo ML1_SYSTEMD_ROOT_PASS

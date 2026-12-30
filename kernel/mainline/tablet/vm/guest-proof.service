@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0-only
+[Unit]
+ConditionVirtualization=qemu
+ConditionPathExists=/ML1-ROOT-AT
+Description=ML1 real-root smoke test
+After=multi-user.target
+RequiresMountsFor=/boot
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash /guest-proof
+StandardOutput=journal+console
+StandardError=journal+console

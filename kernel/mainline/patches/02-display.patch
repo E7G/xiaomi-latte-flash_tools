@@ -1,0 +1,362 @@
+diff --git a/drivers/gpu/drm/i915/display/intel_display_driver.c b/drivers/gpu/drm/i915/display/intel_display_driver.c
+index 204810a11e463c1e882449ad18bc37f3ca76cd76..6abcf424a3734165dcbfea03cf97fa383b3fe6e5 100644
+--- a/drivers/gpu/drm/i915/display/intel_display_driver.c
++++ b/drivers/gpu/drm/i915/display/intel_display_driver.c
+@@ -228,6 +228,8 @@ int intel_display_driver_probe_noirq(struct intel_display *display)
+ 
+ 	intel_psr_dc5_dc6_wa_init(display);
+ 
++	intel_init_quirks(display);
++
+ 	/* FIXME: completely on the wrong abstraction layer */
+ 	ret = intel_display_power_init(display);
+ 	if (ret < 0)
+@@ -299,8 +301,6 @@ int intel_display_driver_probe_noirq(struct intel_display *display)
+ 	if (ret)
+ 		goto cleanup_wq_unordered;
+ 
+-	intel_init_quirks(display);
+-
+ 	intel_fbc_init(display);
+ 
+ 	return 0;
+diff --git a/drivers/gpu/drm/i915/display/intel_display_power.c b/drivers/gpu/drm/i915/display/intel_display_power.c
+index b000ec001ccfc5c779a7086feadcf7f7eb68c3e1..b1239b74003d101e670f38feae9aeddb2ae3736e 100644
+--- a/drivers/gpu/drm/i915/display/intel_display_power.c
++++ b/drivers/gpu/drm/i915/display/intel_display_power.c
+@@ -35,6 +35,7 @@
+ #include "intel_pps_regs.h"
+ #include "intel_psr.h"
+ #include "intel_psr_regs.h"
++#include "intel_quirks.h"
+ #include "intel_snps_phy.h"
+ #include "skl_watermark.h"
+ #include "skl_watermark_regs.h"
+@@ -700,8 +701,14 @@ __intel_display_power_get_domain(struct intel_display *display,
+ 	if (intel_display_power_grab_async_put_ref(display, domain))
+ 		return;
+ 
+-	for_each_power_domain_well(display, power_well, domain)
++	for_each_power_domain_well(display, power_well, domain) {
++		if (domain == POWER_DOMAIN_INIT &&
++		    intel_has_quirk(display, QUIRK_NO_VLV_DISP_PW_DPIO_CMN_BC_INIT) &&
++		    i915_power_well_instance(power_well)->id == VLV_DISP_PW_DPIO_CMN_BC)
++			continue;
++
+ 		intel_power_well_get(display, power_well);
++	}
+ 
+ 	power_domains->domain_use_count[domain]++;
+ }
+@@ -796,8 +803,14 @@ __intel_display_power_put_domain(struct intel_display *display,
+ 
+ 	power_domains->domain_use_count[domain]--;
+ 
+-	for_each_power_domain_well_reverse(display, power_well, domain)
++	for_each_power_domain_well_reverse(display, power_well, domain) {
++		if (domain == POWER_DOMAIN_INIT &&
++			intel_has_quirk(display, QUIRK_NO_VLV_DISP_PW_DPIO_CMN_BC_INIT) &&
++			i915_power_well_instance(power_well)->id == VLV_DISP_PW_DPIO_CMN_BC)
++		continue;
++
+ 		intel_power_well_put(display, power_well);
++	}
+ }
+ 
+ static void __intel_display_power_put(struct intel_display *display,
+diff --git a/drivers/gpu/drm/i915/display/intel_display_power_well.c b/drivers/gpu/drm/i915/display/intel_display_power_well.c
+index 233465a8306ec9b4a6594ed22edacb79776f841c..0f201026ff95be94b5260e2b59484d433e85d403 100644
+--- a/drivers/gpu/drm/i915/display/intel_display_power_well.c
++++ b/drivers/gpu/drm/i915/display/intel_display_power_well.c
+@@ -83,7 +83,7 @@ struct i915_power_well_ops {
+ 			   struct i915_power_well *power_well);
+ };
+ 
+-static const struct i915_power_well_instance *
++const struct i915_power_well_instance *
+ i915_power_well_instance(const struct i915_power_well *power_well)
+ {
+ 	return &power_well->desc->instances->list[power_well->instance_idx];
+@@ -1212,8 +1212,8 @@ static void vlv_set_power_well(struct intel_display *display,
+ 	u32 val;
+ 	int ret;
+ 
+-	mask = PUNIT_PWRGT_MASK(pw_idx);
+-	state = enable ? PUNIT_PWRGT_PWR_ON(pw_idx) :
++	mask = PUNIT_PWRGT_MASK(pw_idx); // 1100 0000 0000
++	state = enable ? PUNIT_PWRGT_PWR_ON(pw_idx) : // 0000 000 000
+ 			 PUNIT_PWRGT_PWR_GATE(pw_idx);
+ 
+ 	vlv_punit_get(display);
+diff --git a/drivers/gpu/drm/i915/display/intel_display_power_well.h b/drivers/gpu/drm/i915/display/intel_display_power_well.h
+index 0ce64b894436b39cd2f9f462a804012121607419..45cf0885b914ff586fbc0f3e708efac29f0c1854 100644
+--- a/drivers/gpu/drm/i915/display/intel_display_power_well.h
++++ b/drivers/gpu/drm/i915/display/intel_display_power_well.h
+@@ -127,6 +127,9 @@ struct i915_power_well {
+ struct i915_power_well *lookup_power_well(struct intel_display *display,
+ 					  enum i915_power_well_id id);
+ 
++const struct i915_power_well_instance *
++i915_power_well_instance(const struct i915_power_well *power_well);
++
+ void intel_power_well_enable(struct intel_display *display,
+ 			     struct i915_power_well *power_well);
+ void intel_power_well_disable(struct intel_display *display,
+diff --git a/drivers/gpu/drm/i915/display/intel_quirks.c b/drivers/gpu/drm/i915/display/intel_quirks.c
+index ec3a79c87e73d1e272af7db2f266b2f428d0fc7c..7947d43233dedd6ae81a332c8ecb7366f05f8d28 100644
+--- a/drivers/gpu/drm/i915/display/intel_quirks.c
++++ b/drivers/gpu/drm/i915/display/intel_quirks.c
+@@ -118,6 +118,12 @@ static void quirk_allow_edp_joiner(struct intel_display *display)
+ 	drm_info(display->drm, "Applying allow eDP joiner quirk\n");
+ }
+ 
++static void quirk_no_vlv_disp_pw_dpio_cmn_bc_init(struct intel_display *display)
++{
++	intel_set_quirk(display, QUIRK_NO_VLV_DISP_PW_DPIO_CMN_BC_INIT);
++	drm_info(display->drm, "Applying no dpio-common-bc powerwell init quirk\n");
++}
++
+ struct intel_quirk {
+ 	int device;
+ 	int subsystem_vendor;
+@@ -284,6 +290,9 @@ static struct intel_quirk intel_quirks[] = {
+ 
+ 	/* ASUS ROG Strix SCAR 18 G835LXG */
+ 	{ 0x7d67, 0x1043, 0x3b29, quirk_allow_edp_joiner },
++
++	/* Xiaomi Mi Pad 2 */
++	{ 0x22b0, 0x1d72, 0x1502, quirk_no_vlv_disp_pw_dpio_cmn_bc_init },
+ };
+ 
+ static const struct intel_dpcd_quirk intel_dpcd_quirks[] = {
+diff --git a/drivers/gpu/drm/i915/display/intel_quirks.h b/drivers/gpu/drm/i915/display/intel_quirks.h
+index c64d0fc39905ed6d5a6be101b362d12cc2d74883..415dd1823fe0565fd34cd6ef42ece544736698f2 100644
+--- a/drivers/gpu/drm/i915/display/intel_quirks.h
++++ b/drivers/gpu/drm/i915/display/intel_quirks.h
+@@ -25,6 +25,7 @@ enum intel_quirk_id {
+ 	QUIRK_DISABLE_PSR2,
+ 	QUIRK_ENABLE_DPCD_BACKLIGHT,
+ 	QUIRK_ALLOW_EDP_JOINER,
++	QUIRK_NO_VLV_DISP_PW_DPIO_CMN_BC_INIT,
+ };
+ 
+ void intel_init_quirks(struct intel_display *display);
+diff --git a/drivers/gpu/drm/i915/display/vlv_dsi.c b/drivers/gpu/drm/i915/display/vlv_dsi.c
+index 8829f365592efe367e6d027b7916eb78efcd9347..1c2a22bbb3cadd44cab4ee7a447ee0d3f7ef7203 100644
+--- a/drivers/gpu/drm/i915/display/vlv_dsi.c
++++ b/drivers/gpu/drm/i915/display/vlv_dsi.c
+@@ -23,6 +23,7 @@
+  * Author: Jani Nikula <jani.nikula@intel.com>
+  */
+ 
++#include <linux/backlight.h>
+ #include <linux/dmi.h>
+ #include <linux/slab.h>
+ 
+@@ -716,6 +717,30 @@ static void intel_dsi_unprepare(struct intel_encoder *encoder);
+  * - wait t4                                           - wait t4
+  */
+ 
++static void vlv_dsi_mipad2_restore_backlight(struct intel_display *display)
++{
++#if IS_REACHABLE(CONFIG_BACKLIGHT_CLASS_DEVICE)
++	struct backlight_device *bd;
++	int ret;
++
++	if (!dmi_match(DMI_SYS_VENDOR, "Xiaomi Inc") ||
++	    !dmi_match(DMI_PRODUCT_NAME, "Mipad2"))
++		return;
++
++	bd = backlight_device_get_by_name("lcd-backlight");
++	if (!bd)
++		return;
++
++	/* The VBT sequence writes 0x1f to the LP8556 brightness register. */
++	if (bd->props.type == BACKLIGHT_PLATFORM) {
++		ret = backlight_device_reapply_status(bd);
++		if (ret)
++			drm_dbg_kms(display->drm, "Failed to restore LP8556 brightness: %d\n", ret);
++	}
++	put_device(&bd->dev);
++#endif
++}
++
+ /*
+  * DSI port enable has to be done before pipe and plane enable, so we do it in
+  * the pre_enable hook instead of the enable hook.
+@@ -814,6 +839,7 @@ static void intel_dsi_pre_enable(struct intel_atomic_state *state,
+ 
+ 	intel_backlight_enable(pipe_config, conn_state);
+ 	intel_dsi_vbt_exec_sequence(intel_dsi, MIPI_SEQ_BACKLIGHT_ON);
++	vlv_dsi_mipad2_restore_backlight(display);
+ }
+ 
+ static void bxt_dsi_enable(struct intel_atomic_state *state,
+diff --git a/drivers/video/backlight/backlight.c b/drivers/video/backlight/backlight.c
+index fc9bb303e8c5fb4fcb8199cd49bb44714756d9ac..d6284175b160b202ca2de459e746d6df76fe247a 100644
+--- a/drivers/video/backlight/backlight.c
++++ b/drivers/video/backlight/backlight.c
+@@ -206,6 +206,45 @@ int backlight_device_set_brightness(struct backlight_device *bd,
+ }
+ EXPORT_SYMBOL(backlight_device_set_brightness);
+ 
++int backlight_device_set_brightness_limit(struct backlight_device *bd,
++					  unsigned int limit)
++{
++	int ret;
++
++	{
++		guard(mutex)(&bd->ops_lock);
++		if (!bd->ops)
++			return -ENXIO;
++		if (!bd->ops->set_brightness_limit)
++			return -EOPNOTSUPP;
++		if (limit > bd->props.max_brightness)
++			return -EINVAL;
++
++		guard(mutex)(&bd->update_lock);
++		ret = bd->ops->set_brightness_limit(bd, limit);
++	}
++	if (!ret)
++		sysfs_notify(&bd->dev.kobj, NULL, "actual_brightness");
++	return ret;
++}
++EXPORT_SYMBOL_GPL(backlight_device_set_brightness_limit);
++
++/**
++ * backlight_device_reapply_status - Restore the current backlight settings
++ * @bd: referenced backlight device
++ *
++ * Serialize with driver removal when a consumer restores the backlight
++ * after reprogramming the display pipeline.
++ *
++ * Return: 0 on success or a negative error code.
++ */
++int backlight_device_reapply_status(struct backlight_device *bd)
++{
++	guard(mutex)(&bd->ops_lock);
++	return backlight_update_status(bd);
++}
++EXPORT_SYMBOL_GPL(backlight_device_reapply_status);
++
+ static ssize_t brightness_store(struct device *dev,
+ 		struct device_attribute *attr, const char *buf, size_t count)
+ {
+diff --git a/drivers/video/backlight/lp855x_bl.c b/drivers/video/backlight/lp855x_bl.c
+index a8126a6727316a8e8438c5269580ba4c8b98bbe6..81afdcb4fa62590ce43433ab304ad057ba0ea81a 100644
+--- a/drivers/video/backlight/lp855x_bl.c
++++ b/drivers/video/backlight/lp855x_bl.c
+@@ -68,6 +68,7 @@ struct lp855x {
+ 	struct lp855x_device_config *cfg;
+ 	struct i2c_client *client;
+ 	struct backlight_device *bl;
++	unsigned int brightness_limit;
+ 	struct device *dev;
+ 	struct lp855x_platform_data *pdata;
+ 	struct pwm_device *pwm;
+@@ -240,7 +241,8 @@ static int lp855x_pwm_ctrl(struct lp855x *lp, int br, int max_br)
+ static int lp855x_bl_update_status(struct backlight_device *bl)
+ {
+ 	struct lp855x *lp = bl_get_data(bl);
+-	int brightness = bl->props.brightness;
++	int brightness = min_t(unsigned int, bl->props.brightness,
++			       lp->brightness_limit);
+ 
+ 	if (bl->props.state & (BL_CORE_SUSPENDED | BL_CORE_FBBLANK))
+ 		brightness = 0;
+@@ -259,8 +261,40 @@ static const struct backlight_ops lp855x_bl_ops = {
+ 	.update_status = lp855x_bl_update_status,
+ };
+ 
++static int lp855x_bl_get_register_brightness(struct backlight_device *bl)
++{
++	struct lp855x *lp = bl_get_data(bl);
++
++	return i2c_smbus_read_byte_data(lp->client, lp->cfg->reg_brightness);
++}
++
++static int lp855x_bl_set_brightness_limit(struct backlight_device *bl,
++					  unsigned int limit)
++{
++	struct lp855x *lp = bl_get_data(bl);
++	unsigned int old_limit = lp->brightness_limit;
++	int ret;
++
++	if (old_limit == limit)
++		return 0;
++
++	lp->brightness_limit = limit;
++	ret = lp855x_bl_update_status(bl);
++	if (ret)
++		lp->brightness_limit = old_limit;
++	return ret;
++}
++
++static const struct backlight_ops lp855x_acpi_register_bl_ops = {
++	.options = BL_CORE_SUSPENDRESUME,
++	.update_status = lp855x_bl_update_status,
++	.get_brightness = lp855x_bl_get_register_brightness,
++	.set_brightness_limit = lp855x_bl_set_brightness_limit,
++};
++
+ static int lp855x_backlight_register(struct lp855x *lp)
+ {
++	const struct backlight_ops *ops = &lp855x_bl_ops;
+ 	struct backlight_device *bl;
+ 	struct backlight_properties props;
+ 	struct lp855x_platform_data *pdata = lp->pdata;
+@@ -274,9 +308,14 @@ static int lp855x_backlight_register(struct lp855x *lp)
+ 		pdata->initial_brightness = props.max_brightness;
+ 
+ 	props.brightness = pdata->initial_brightness;
++	lp->brightness_limit = props.max_brightness;
++
++	if (lp->mode == REGISTER_BASED && ACPI_COMPANION(lp->dev) &&
++	    acpi_dev_hid_uid_match(ACPI_COMPANION(lp->dev), "LP855600", NULL))
++		ops = &lp855x_acpi_register_bl_ops;
+ 
+ 	bl = devm_backlight_device_register(lp->dev, name, lp->dev, lp,
+-				       &lp855x_bl_ops, &props);
++				       ops, &props);
+ 	if (IS_ERR(bl))
+ 		return PTR_ERR(bl);
+ 
+@@ -585,6 +624,7 @@ MODULE_DEVICE_TABLE(i2c, lp855x_ids);
+ static const struct acpi_device_id lp855x_acpi_match[] = {
+ 	/* Xiaomi specific HID used for the LP8556 on the Mi Pad 2 */
+ 	{ "XMCC0001", LP8556 },
++	{ "LP855600", LP8556 },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(acpi, lp855x_acpi_match);
+diff --git a/include/linux/backlight.h b/include/linux/backlight.h
+index f29a9ef1052e702312a61c63c75312827ba14df2..69dccee4d51fd75b1060194510e31b269b93a0e0 100644
+--- a/include/linux/backlight.h
++++ b/include/linux/backlight.h
+@@ -139,6 +139,16 @@ struct backlight_ops {
+ 	 */
+ 	int (*get_brightness)(struct backlight_device *);
+ 
++	/**
++	 * @set_brightness_limit: Apply a hardware brightness ceiling.
++	 *
++	 * Optional. Drivers must preserve props.brightness and enforce the
++	 * ceiling in subsequent update_status calls. A limit equal to
++	 * max_brightness removes the ceiling. The operation is serialized
++	 * with update_status and returns 0 or a negative error code.
++	 */
++	int (*set_brightness_limit)(struct backlight_device *, unsigned int limit);
++
+ 	/**
+ 	 * @controls_device: Check against the display device
+ 	 *
+@@ -392,6 +402,9 @@ struct backlight_device *backlight_device_get_by_name(const char *name);
+ struct backlight_device *backlight_device_get_by_type(enum backlight_type type);
+ int backlight_device_set_brightness(struct backlight_device *bd,
+ 				    unsigned long brightness);
++int backlight_device_set_brightness_limit(struct backlight_device *bd,
++					  unsigned int limit);
++int backlight_device_reapply_status(struct backlight_device *bd);
+ 
+ #if IS_REACHABLE(CONFIG_BACKLIGHT_CLASS_DEVICE)
+ void backlight_notify_blank(struct backlight_device *bd,

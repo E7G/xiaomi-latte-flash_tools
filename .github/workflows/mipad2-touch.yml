@@ -1,0 +1,177 @@
+name: Mi Pad 2 touchscreen and display mapping
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [codex/mipad2-7.2-integrated]
+    paths:
+      - kernel/mainline/touch/**
+      - kernel/mainline/touchguard/**
+      - kernel/mainline/audio/**
+      - kernel/mainline/gauge/**
+      - kernel/mainline/quick/**
+      - kernel/mainline/navkeys/**
+      - kernel/mainline/sensors/**
+      - kernel/mainline/support.py
+      - kernel/mainline/bluetooth/**
+      - kernel/mainline/tests/mipad2-bq27520-status-test.py
+      - kernel/mainline/backlight/**
+      - kernel/mainline/display/**
+      - kernel/mainline/patches/**
+      - kernel/mainline/mipad2_defconfig
+      - kernel/mainline/patched.sha256
+      - .github/workflows/mipad2-touch.yml
+permissions:
+  contents: read
+jobs:
+  touch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install diskless VM test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential bc bison flex \
+            libssl-dev libelf-dev xz-utils qemu-system-x86 ovmf busybox-static cpio kmod acpica-tools zstd libarchive-tools
+      - name: Build unpatched upstream kernel (VM only)
+        working-directory: kernel/mainline/touch/vm
+        run: |
+          curl -fsSL --retry 3 --max-time 480 -o "$RUNNER_TEMP/linux.tar.xz" \
+            https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.4.tar.xz
+          echo "59e4a4492710120c2bbbb4308a230137d40e5c3addfda656ef443153f02c5db6  $RUNNER_TEMP/linux.tar.xz" | sha256sum -c -
+          tar --no-same-owner -xJf "$RUNNER_TEMP/linux.tar.xz" -C "$RUNNER_TEMP"
+          JOBS=4 bash test-kernel.sh "$RUNNER_TEMP/linux-7.4" "$RUNNER_TEMP/kbuild"
+      - name: Reproduce and test the extracted starter kit against pristine 7.4
+        run: bash kernel/mainline/quick/test-kit.sh "$RUNNER_TEMP/linux-7.4" "$RUNNER_TEMP/kbuild" "$RUNNER_TEMP/kit"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mipad2-mainline-kit
+          path: ${{ runner.temp }}/kit/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Load the board radio files via the stock firmware loader (no radio hardware)
+        run: |
+          pkg=linux-firmware-broadcom-20261019-1-any.pkg.tar.zst
+          curl -fsSL --retry 3 --max-time 180 -o "$RUNNER_TEMP/$pkg" \
+            "https://archive.archlinux.org/packages/l/linux-firmware-broadcom/$pkg"
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/kit/mipad2-mainline-kit.tar.gz"
+          "$RUNNER_TEMP/mipad2-mainline-kit/mipad2" radio "$RUNNER_TEMP/radio" --download
+          (cd "$RUNNER_TEMP/radio"; sha256sum --strict -c SHA256SUMS)
+          bash kernel/mainline/bluetooth/firmware-vm/test.sh "$RUNNER_TEMP/$pkg" \
+            "$RUNNER_TEMP/radio" "$RUNNER_TEMP/kbuild" "$RUNNER_TEMP/kbuild/arch/x86/boot/bzImage" \
+            "$RUNNER_TEMP/radio-logs"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: mipad2-74-firmware-logs
+          path: ${{ runner.temp }}/radio-logs/
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Test ACPI, GPIO, I2C-HID, evdev and cleanup in QEMU
+        working-directory: kernel/mainline/touch/vm
+        run: |
+          bash test-vm.sh "$RUNNER_TEMP/kbuild" "$RUNNER_TEMP/touch-results"
+          echo "13ed63b5598ec5010611e476895e9913f3bd4fe622914bcaa981c818f72a0aa4  $RUNNER_TEMP/touch-results/result.txt" | sha256sum -c -
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: mipad2-74-touch-logs
+          retention-days: 30
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/touch-results/
+      - name: Compare FTSC1000 framing with upstream and two near-match machines
+        run: JOBS=4 bash kernel/mainline/touch/frames/build-test.sh "$RUNNER_TEMP/linux.tar.xz" "$RUNNER_TEMP/kbuild" "$RUNNER_TEMP/frames"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: mipad2-74-frame-logs
+          path: ${{ runner.temp }}/frames/
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Test BL02 brightness and native lp855x coexistence on stock 7.4
+        working-directory: kernel/mainline/backlight/vm
+        run: |
+          bash test-vm.sh "$RUNNER_TEMP/kbuild" "$RUNNER_TEMP/panel"
+          cd "$RUNNER_TEMP/panel"
+          echo '0b4e56c3ae0bd7e5fb584fc623ef7c01894308a27c94aa6e244a2b33f36de98a  result.txt' | sha256sum -c -
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: mipad2-74-panel-logs
+          retention-days: 30
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/panel/
+      - name: Compare stock and isolated BQ27520 status on 7.4
+        run: bash kernel/mainline/gauge/vm/test.sh "$RUNNER_TEMP/linux-7.4" "$RUNNER_TEMP/kbuild" "$RUNNER_TEMP/gauge"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: mipad2-74-gauge-logs
+          retention-days: 30
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/gauge/
+      - name: Boot the pinned Arch distribution kernel with its own compressed drivers
+        working-directory: kernel/mainline/touch/vm
+        run: |
+          bash arch-container.sh "$RUNNER_TEMP/touch-arch" --panel-gauge
+          cmp "$RUNNER_TEMP/gauge/result.txt" "$RUNNER_TEMP/touch-arch/gauge/result.txt"
+          cmp "$RUNNER_TEMP/panel/result.txt" "$RUNNER_TEMP/touch-arch/panel/result.txt"
+          cmp "$RUNNER_TEMP/touch-results/result.txt" "$RUNNER_TEMP/touch-arch/result.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: mipad2-arch-touch-logs
+          retention-days: 30
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/touch-arch/
+
+      - name: Compare both display maps in the same unpatched test kernel
+        working-directory: kernel/mainline/display/vm
+        run: |
+          mkdir "$RUNNER_TEMP/display"
+          bash test-vm.sh "$RUNNER_TEMP/linux-7.4" "$RUNNER_TEMP/kbuild" "$RUNNER_TEMP/display/vm"
+      - name: Build shared i915 and Xe objects and board configuration
+        working-directory: kernel/mainline/display/vm
+        run: |
+          bash build-objects.sh "$RUNNER_TEMP/linux.tar.xz" "$RUNNER_TEMP/display/shared"
+          bash integrated.sh "$RUNNER_TEMP/linux.tar.xz" "$RUNNER_TEMP/display/board"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: mipad2-display-map
+          retention-days: 30
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/display/
+
+      - name: Compare four Cherry Trail sound card selectors on synthetic ACPI
+        working-directory: kernel/mainline/audio/vm
+        run: |
+          mkdir "$RUNNER_TEMP/audio"
+          bash test.sh "$RUNNER_TEMP/linux-7.4" "$RUNNER_TEMP/kbuild" "$RUNNER_TEMP/audio/vm"
+          bash board.sh "$RUNNER_TEMP/linux.tar.xz" "$RUNNER_TEMP/audio/board"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: mipad2-74-audio-logs
+          retention-days: 30
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/audio/
+
+      - name: Check Mi Pad 2 ACPI and board driver fuel-gauge ownership
+        working-directory: kernel/mainline/gauge/enum
+        run: |
+          JOBS=4 bash build.sh "$RUNNER_TEMP/linux.tar.xz" "$RUNNER_TEMP/anf1-pair"
+          bash test.sh "$RUNNER_TEMP/anf1-pair" "$RUNNER_TEMP/anf1"
+      - name: Compare exact board and PWM ownership with stock on similar DMI identities
+        run: JOBS=4 bash kernel/mainline/quick/test-exact.sh "$RUNNER_TEMP/linux.tar.xz" "$RUNNER_TEMP/anf1-pair" "$RUNNER_TEMP/anf1/exact"
+      - name: Check integrated touchscreen binding, conflicts and teardown
+        run: bash kernel/mainline/touchguard/vm/test.sh "$RUNNER_TEMP/anf1-pair" "$RUNNER_TEMP/anf1/touchguard"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: mipad2-74-anf1-logs
+          retention-days: 30
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/anf1/

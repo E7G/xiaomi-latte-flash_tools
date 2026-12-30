@@ -1,0 +1,22 @@
+diff --git a/drivers/hid/i2c-hid/i2c-hid-core.c b/drivers/hid/i2c-hid/i2c-hid-core.c
+--- a/drivers/hid/i2c-hid/i2c-hid-core.c
++++ b/drivers/hid/i2c-hid/i2c-hid-core.c
+@@ -20,4 +20,5 @@
+ 
+ #include <linux/module.h>
++#include <linux/dmi.h>
+ #include <linux/i2c.h>
+ #include <linux/interrupt.h>
+@@ -1077,4 +1078,12 @@
+ 	ihid->quirks = i2c_hid_lookup_quirk(hid->vendor, hid->product);
+ 
++	/* Only the Mi Pad 2's software-enumerated FTSC1000 at 0x38. */
++	if (hid->vendor == 0x2808 && hid->product == 0x509c &&
++	    client->addr == 0x38 &&
++	    !strcmp(dev_name(&client->dev), "i2c-FTSC1000") &&
++	    dmi_match(DMI_SYS_VENDOR, "Xiaomi Inc") &&
++	    dmi_match(DMI_PRODUCT_NAME, "Mipad2"))
++		ihid->quirks |= I2C_HID_QUIRK_BAD_INPUT_SIZE;
++
+ 	return 0;
+ }

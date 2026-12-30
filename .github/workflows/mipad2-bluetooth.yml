@@ -1,0 +1,43 @@
+name: Mi Pad 2 BCM2E9C ACPI enumeration
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [codex/mipad2-7.2-integrated]
+    paths:
+      - kernel/mainline/bluetooth/**
+      - .github/workflows/mipad2-bluetooth.yml
+permissions:
+  contents: read
+jobs:
+  bluetooth:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install diskless VM test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential bc bison flex \
+            libssl-dev libelf-dev xz-utils qemu-system-x86 ovmf busybox-static cpio kmod acpica-tools
+      - name: Verify HCI identification and build paired upstream kernels
+        working-directory: kernel/mainline/bluetooth/vm
+        run: |
+          python3 -IB test-check.py
+          curl -fsSL --retry 3 --max-time 480 -o "$RUNNER_TEMP/linux.tar.xz" \
+            https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.4.tar.xz
+          JOBS=4 bash build.sh "$RUNNER_TEMP/linux.tar.xz" "$RUNNER_TEMP/pair"
+      - name: Test stock and patched ACPI enumeration in diskless VMs
+        working-directory: kernel/mainline/bluetooth/vm
+        run: |
+          bash test.sh "$RUNNER_TEMP/pair" "$RUNNER_TEMP/uart"
+          cd "$RUNNER_TEMP/uart"
+          echo '30a81e293878b430e3306c88f75eb61b235aba469ab1abc02b58f2b44c86a019  result.txt' | sha256sum -c -
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: mipad2-74-uart
+          retention-days: 30
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/uart/

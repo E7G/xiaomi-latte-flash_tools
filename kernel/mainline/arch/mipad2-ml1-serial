@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+build() {
+    local dir=/usr/lib/systemd/system name=mipad2-initrd-usb-serial
+    add_file "$ML1_HOOK_DIR/$name" "/usr/local/libexec/$name" 0755
+    add_file "$ML1_HOOK_DIR/$name.service" "$dir/$name.service" 0644
+    add_file "$dir/modprobe@.service"
+    add_file "$dir/sys-kernel-config.mount"
+    add_symlink "$dir/initrd.target.wants/$name.service" "$dir/$name.service"
+    add_symlink "$dir/sysinit.target.wants/sys-kernel-config.mount" "$dir/sys-kernel-config.mount"
+}
