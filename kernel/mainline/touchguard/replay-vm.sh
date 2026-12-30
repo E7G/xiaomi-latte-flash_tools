@@ -14,6 +14,15 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 mkdir "$tmp/input"
 cp -r "$src/artifacts" "$src/Module.symvers" "$tmp/input/"
+lp=$tmp/lpat31.tar.zst
+if [[ -n ${LPAT31_ARCHIVE:-} ]]; then
+    cp -- "$LPAT31_ARCHIVE" "$lp"
+else
+    curl -fLsS --retry 3 --max-time 420 -o "$lp" \
+        https://github.com/E7G/linux_latte/releases/download/mipad2-7.2.15-lpat31-cloud-fallback-20261209/mipad2-72-lpat31.tar.zst
+fi
+echo "6026f23977b94d2250a9436a5355f6c334e7175e8c52290ffb6deb2fae829ab1  $lp" | sha256sum -c -
+chmod 644 "$lp"
 chmod -R a+rX "$tmp/input"
 mkdir -- "$3"
 out=$(realpath -e "$3")
@@ -23,6 +32,7 @@ busybox=$(realpath -e "$(command -v busybox)")
 docker run --rm --security-opt=no-new-privileges \
     --mount "type=bind,src=$root,dst=/repo/kernel/mainline,readonly" \
     --mount "type=bind,src=$rule,dst=/repo/device_files/61-mipad2-navkeys-72.rules,readonly" \
+    --mount "type=bind,src=$lp,dst=/lpat31.tar.zst,readonly" \
     --mount "type=bind,src=$tmp/input,dst=/original,readonly" \
     --mount "type=bind,src=$busybox,dst=/usr/local/bin/busybox,readonly" \
     --mount "type=bind,src=$out,dst=/result" \
@@ -32,11 +42,13 @@ docker run --rm --security-opt=no-new-privileges \
         pacman-key --init
         pacman-key --populate archlinux
         pacman -Syu --noconfirm --needed base-devel git acpica python kmod openssl cpio zstd \
-            systemd btrfs-progs qemu-system-x86 qemu-system-x86-firmware edk2-ovmf
+            systemd btrfs-progs qemu-system-x86 qemu-system-x86-firmware edk2-ovmf \
+            mkinitcpio mkinitcpio-busybox grub mtools dosfstools gptfdisk util-linux
         useradd -m builder
         cd /home/builder
         chown builder /result
         runuser -u builder -- env HOME=/home/builder PATH=/usr/local/bin:/usr/bin \
             OVMF_DIR=/usr/share/edk2/x64 MODE="$MODE" bash /repo/kernel/mainline/touchguard/retest.sh
+        pacman -Q | LC_ALL=C sort > /result/sdk-packages.txt
         chown -R --no-dereference "$OWNER" /result
     '

@@ -58,3 +58,30 @@ bash kernel/mainline/touchguard/vm/test.sh "$HOME/tg2-pair" "$HOME/tg2-vm"
 仅 PR 且构建输入未变时，CI 校验原工作流、提交、运行次数和包摘要后才使用原包，
 重新运行签名启动与[三键测试](../navkeys/README.md)，不复用日志。原包过期或手动触发时重新编译。
 三键只验证 udev 映射，本配方不包含后续针对上游源码的 [exact](../quick/README.md) 可选补丁。
+
+## TG2 的 Arch 串口镜像与回退试验
+
+只在清洁的 x86_64 构建环境中运行，不在平板上生成镜像。完整试验只使用临时文件和
+QEMU，无磁盘直通，不安装，不改主机 GRUB。输入应为上面的 TG2 完整构建，或按
+`replay.sh` 的运行编号、原始 ZIP 摘要和包清单核实过的同一份构建。
+在仓库根目录，使用普通用户、Docker、静态 BusyBox、curl：
+
+```bash
+bash kernel/mainline/touchguard/replay-vm.sh reused /path/to/verified-tg2 "$HOME/tg2-retest"
+```
+
+若已保存[原始 LPAT31 归档](https://github.com/E7G/linux_latte/releases/tag/mipad2-7.2.15-lpat31-cloud-fallback-20261209)，
+可将 `LPAT31_ARCHIVE` 指向该 `mipad2-72-lpat31.tar.zst`；否则下载固定版本。两条路径均校验 SHA-256。
+`arch-lab.py` 对照固定清单独立生成 TG2 脚本，不修改 ML1、ML2、MAP1 或原 TG2 配方。
+CI 成功后，`mipad2-7.4-tg2-retest` 包含：
+
+- `artifacts/` 和 `Module.symvers`：本次匹配的内核、配置、模块、证书与符号版本。
+- `arch/slot/`：从该内核生成的 Arch 串口 initramfs 和输入输出摘要。校验内嵌配置与证书，
+  检查签名与篡改反例、PCI 别名、串口服务和实际嵌入的两个模块。不要混用其他运行的镜像。
+- `arch/no-udc/`：模拟相同 DMI 但没有 UDC，验证串口等待超时后仍能切换到 Btrfs 根。
+- `arch/rollback/`：UEFI/GRUB 从临时 GPT 上的 Btrfs 子卷单次启动 TG2，随后从同一磁盘
+  启动 LPAT31。对照实际读回的 `first.grubenv` 与 `second.grubenv`，要求默认项仍为 LPAT31、
+  `next_entry` 为空。成功标记是 `arch/result.txt` 中的 `TG2_ARCH_VM_QUALIFIED=1`。
+
+两次启动使用测试 PID 1；虚拟磁盘是 USB 存储，不是 eMMC。尚未验证完整 Arch 桌面、
+实机 USB 串口、触摸或音频，**不得用其他版本的实机暂存或启动脚本加载此包**。

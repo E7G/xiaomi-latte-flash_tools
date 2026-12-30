@@ -32,3 +32,28 @@ with tempfile.TemporaryDirectory() as temp:
     if subprocess.run(cmd, capture_output=True).returncode == 0:
         sys.exit("Unexpected overwrite")
     print("TG2: exact recipe, ten changed inputs and overwrite rejected")
+
+    arch_cmd = [sys.executable, "-IB", tree / "touchguard/arch-lab.py", Path(temp) / "arch-lab"]
+    for name in ("tools/menu.py", "arch/test-rollback.sh", "arch/prepare.sh",
+                 "arch/mipad2-initrd-usb-serial", "arch/SHA256SUMS"):
+        path = tree / name
+        source = path.read_bytes()
+        path.write_bytes(source + b"\n")
+        if not subprocess.run(arch_cmd, capture_output=True).returncode or arch_cmd[-1].exists():
+            sys.exit(f"Failed to reject changed Arch input: {name}")
+        path.write_bytes(source)
+    subprocess.run(arch_cmd, check=True)
+    entry = arch_cmd[-1]
+    if (dst / "SHA256SUMS").read_bytes() != (entry / "SHA256SUMS").read_bytes():
+        sys.exit("Serial harness changed the TG2 build recipe")
+    for folder in (entry, entry / "arch"):
+        subprocess.run(["sha256sum", "--strict", "--quiet", "-c", "SHA256SUMS"], cwd=folder, check=True)
+    if subprocess.run(arch_cmd, capture_output=True).returncode == 0:
+        sys.exit("Unexpected Arch harness overwrite")
+    # Refuse systemd mode before examining inputs or creating the evidence directory.
+    out = Path(temp) / "output"
+    result = subprocess.run(["bash", entry / "arch/test-rollback.sh", "absent", "absent",
+                             out, "--systemd"], cwd=tree, capture_output=True)
+    if result.returncode != 2 or out.exists():
+        sys.exit("Unqualified systemd mode was not rejected")
+    print("TG2 Arch: five changed inputs, overwrite and ML1-only systemd mode rejected")

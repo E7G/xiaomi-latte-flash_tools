@@ -5,6 +5,10 @@ on:
     branches: [codex/mipad2-7.2-integrated]
     paths:
       - kernel/mainline/navkeys/**
+      - kernel/mainline/arch/**
+      - kernel/mainline/quick/config.py
+      - kernel/mainline/quick/mipad2
+      - kernel/mainline/tools/menu.py
       - device_files/61-mipad2-navkeys-72.rules
       - kernel/mainline/touchguard/*.sh
       - kernel/mainline/touchguard/*.py
@@ -54,7 +58,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
           path: ${{ runner.temp }}/tg2/
-      - name: Exercise the actual TG2 kernel with udev, and repeat signed boot for reused packages
+      - name: Verify TG2 keys, signed boot, Arch serial image and LPAT31 rollback
         env:
           REUSED: ${{ steps.reference.outputs.reused }}
         run: |
@@ -65,10 +69,16 @@ jobs:
             input="$RUNNER_TEMP/tg2-original"
           fi
           bash kernel/mainline/touchguard/replay-vm.sh "$mode" "$input" "$RUNNER_TEMP/tg2-retest"
+          cd "$RUNNER_TEMP/tg2-retest"
+          grep -Fx TG2_ARCH_VM_QUALIFIED=1 arch/result.txt
+          sha256sum -c versions.sha256
+          (cd artifacts; sha256sum --strict --quiet -c SHA256SUMS; sha256sum -c ../arch/slot/inputs.sha256)
+          (cd arch/slot; sha256sum -c SHA256SUMS; sha256sum -c ../rollback/tested.sha256)
+          if find . \( -name '*.pem' -o -name '*.key' -o -type l \) -print -quit | grep -q .; then exit 1; fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
+        if: success()
         with:
           name: mipad2-7.4-tg2-retest
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 30
           path: ${{ runner.temp }}/tg2-retest/

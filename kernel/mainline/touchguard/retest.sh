@@ -17,3 +17,7 @@ if [[ $MODE == reused ]]; then
     cd ..
 fi
 bash "$here/navkeys/test-tg2.sh" /original/artifacts /result/keys
+bash "$here/touchguard/qualify-arch.sh" /original /lpat31.tar.zst /result/arch
+# Bundle only the public, matched kernel files and symbol table, never the signing tree.
+cp -r /original/artifacts /original/Module.symvers /result/
+(cd /result; sha256sum Module.symvers > versions.sha256)
