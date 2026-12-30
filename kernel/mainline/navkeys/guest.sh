@@ -4,12 +4,15 @@
 set -eu
 [ "$$" = 1 ] && [ -f /latte-nav-guest ] || exit 2
 bb=/bin/busybox
-trap 'echo "NAV_FAIL=$?"; $bb tail /tmp/daemon; $bb poweroff -f' EXIT
+trap 'echo "NAV_FAIL=$?"; $bb tail /tmp/daemon || :; $bb poweroff -f' EXIT
 $bb mount -t devtmpfs devtmpfs /dev
 $bb mount -t proc proc /proc
 $bb mount -t sysfs sysfs /sys
 test -d /sys/firmware/efi
 read -r mode < /latte-nav-guest
+case "$mode" in
+    arch-*) $bb insmod /hid-multitouch.ko; $bb insmod /uhid.ko ;;
+esac
 echo "NAV_RELEASE=$($bb uname -r)"
 /keys &
 pid=$!
@@ -33,7 +36,7 @@ rule=61-mipad2-navkeys-74.rules
 target=/etc/udev/rules.d/$rule
 setup() { "$bb" sh /source/navkeys.sh "$1"; }
 case "$mode" in
-    ml[12]-Mipad2)
+    ml[12]-Mipad2|map1-Mipad2|arch-Mipad2)
         setup check
         test ! -e "$target"
         setup install

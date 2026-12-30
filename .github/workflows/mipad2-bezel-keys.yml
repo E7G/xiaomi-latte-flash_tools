@@ -27,6 +27,8 @@ jobs:
           get() { curl -fsSL --retry 3 --max-time 300 -o "$1" "$2"; }
           get ml1.zip "$common/mipad2-74-ml1-arch-lab-20261230/mipad2-7.4-ml1-lab.zip"
           get ml2.zip "$common/mipad2-74-ml2-binder-lab-20261230/mipad2-7.4-ml2-binder-lab.zip"
+          get map1.zip "$common/mipad2-74-map1-display-lab-20261230/mipad2-7.4-map1-display-lab.zip"
+          get linux.pkg.tar.zst https://archive.archlinux.org/packages/l/linux/linux-7.3.11.arch1-2-x86_64.pkg.tar.zst
           get lpat31.tar.zst https://github.com/E7G/linux_latte/releases/download/mipad2-7.2.15-lpat31-cloud-fallback-20261209/mipad2-72-lpat31.tar.zst
       - name: Run unprivileged QEMU guests with Arch systemd and no hardware passthrough
         run: |
@@ -50,7 +52,10 @@ jobs:
               trap "chown -R --no-dereference $OWNER /results" EXIT
               runuser -u builder -- env PATH=/usr/local/bin:/usr/bin \
                 bash /repo/kernel/mainline/navkeys/test-vm.sh \
-                /inputs/ml1.zip /inputs/ml2.zip /inputs/lpat31.tar.zst /results/evdev
+                /inputs/ml1.zip /inputs/ml2.zip /inputs/lpat31.tar.zst /results/evdev \
+                /inputs/map1.zip /inputs/linux.pkg.tar.zst
+              cd /results/evdev
+              echo "f4856d7037ee5036ceb72bafb0ba5a8bbb751dc8f7097a09362d22e7f0d72d86  result.txt" | sha256sum -c -
             '
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()

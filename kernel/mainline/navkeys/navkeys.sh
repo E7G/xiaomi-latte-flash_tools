@@ -1,13 +1,14 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# Install the local bridge only on ML1/ML2, never reload or trigger devices.
+# Install the local bridge on qualified kernels, never reload or trigger devices.
 set -eu
 PATH=/usr/bin:/bin
 export PATH
 dir=/etc/udev/rules.d
 name=61-mipad2-navkeys-74.rules
 target=$dir/$name
-hash=f65e8277bb420a0da173694eb4f528fd15c3857d3a30f9938b62723fbf7d6774
+hash=69e4fc1353b69549baa0006fadf8e906b50338a0f90dd3f3d3f0b8f6fe0f6101
+previous=f65e8277bb420a0da173694eb4f528fd15c3857d3a30f9938b62723fbf7d6774
 fail() { echo "$*" >&2; exit 1; }
 ours() {
     [ -f "$1" ] && [ ! -L "$1" ] && [ "$(sha256sum <"$1")" = "$hash  -" ]
@@ -17,7 +18,11 @@ case "$1" in
     check|install) ;;
     remove)
         [ "$(id -u)" = 0 ] || fail 'Use sudo to remove'
-        ours "$target" || fail 'Not our exact rule; nothing removed'
+        # Also allow removal of the exact previous ML1/ML2-only rule.
+        if ! ours "$target"; then
+            hash=$previous
+            ours "$target" || fail 'Not our exact rule; nothing removed'
+        fi
         rm "$target"
         echo 'Removed; effective at next boot.'
         exit 0 ;;
@@ -25,8 +30,8 @@ case "$1" in
 esac
 
 case "$(uname -r)" in
-    7.4.0-mipad2-ml[12]) ;;
-    *) fail 'Only for ML1/ML2' ;;
+    7.4.0-mipad2-ml[12]|7.4.0-mipad2-map1|7.3.11-arch1-2) ;;
+    *) fail 'Expected ML1/ML2/MAP1 or Arch 7.3.11-arch1-2' ;;
 esac
 dmi=/sys/class/dmi/id
 [ "$(cat "$dmi/sys_vendor")" = 'Xiaomi Inc' ] &&

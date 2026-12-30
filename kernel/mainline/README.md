@@ -23,7 +23,7 @@ bash kernel/mainline/display/prepare.sh "$PWD/map1-review"
 
 **只研究 i915 显示初始化？** [单文件候选补丁与映射对照测试](display/README.md)独立于 ML1/ML2，尚未验证实机亮屏。
 
-**ML1/ML2 已启动，但下边框按键仍发组合键？** 先用[导航键只读检查](navkeys/README.md)，不要启用旧按键守护进程。
+**ML1、ML2、MAP1 或 Arch 7.3.11-arch1-2 已有触屏键盘，但下边框按键仍发组合键？** 先用[导航键只读检查](navkeys/README.md)，不要启用旧按键守护进程。
 
 **需要 Waydroid 的 Binder 接口？** 下方 ML1 不含该驱动。另有 [ML2 编译与虚拟机验证](binder/README.md)，
 可[直接下载 ML2 实验包](https://github.com/E7G/xiaomi-latte-flash_tools/releases/download/mipad2-74-ml2-binder-lab-20261230/mipad2-7.4-ml2-binder-lab.zip)，用 `python3 -I -B kernel/mainline/binder/verify.py mipad2-7.4-ml2-binder-lab.zip` 核验。ML2 不属于 ML1 实机试验包。
