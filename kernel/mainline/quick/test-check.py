@@ -78,6 +78,21 @@ class Overview(unittest.TestCase):
             self.assertIn("不必重编内核", log)
             self.assertIn("backlight/README.md", log)
 
+    def test_waiting_touch(self):
+        touch = self.root / "sys/bus/i2c/devices/i2c-FTSC1000"
+        put(touch / "waiting_for_supplier", "1\n")
+        for ver in ("7.4.0-mipad2-aud1", "7.4.0", "7.4.0-mipad2-tg2"):
+            calls, log = self.run_report(ver)
+            self.assertNotIn(("touch",), calls)
+            self.assertIn("等待依赖设备", log)
+            self.assertNotIn("不必重编内核", log)
+            self.assertEqual("touchguard/README.md" in log, ver.endswith("-aud1"))
+        (touch / "driver").symlink_to(self.root / "drivers/i2c_hid")
+        self.assertIn(("touch",), self.run_report("7.4.0")[0])
+        (touch / "driver").unlink()
+        put(touch / "waiting_for_supplier", "0\n")
+        self.assertIn(("touch",), self.run_report("7.4.0")[0])
+
     def test_pins(self):
         files = runpy.run_path(str(here.parent / "support.py"))["FILES"]
         self.assertEqual(quick.PINS, {n: h for n, d, h in files if "brcm/" in d})

@@ -5,6 +5,8 @@ on:
     branches: [codex/mipad2-7.2-integrated]
     paths:
       - kernel/mainline/touch/**
+      - kernel/mainline/touchguard/**
+      - kernel/mainline/navkeys/i2c/keys.c
       - kernel/mainline/audio/**
       - kernel/mainline/gauge/**
       - kernel/mainline/quick/*compose.sh
@@ -127,6 +129,8 @@ jobs:
         run: |
           JOBS=4 bash build.sh "$RUNNER_TEMP/linux.tar.xz" "$RUNNER_TEMP/anf1-pair"
           bash test.sh "$RUNNER_TEMP/anf1-pair" "$RUNNER_TEMP/anf1"
+      - name: Check integrated touchscreen binding, conflicts and teardown
+        run: bash kernel/mainline/touchguard/vm/test.sh "$RUNNER_TEMP/anf1-pair" "$RUNNER_TEMP/anf1/touchguard"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

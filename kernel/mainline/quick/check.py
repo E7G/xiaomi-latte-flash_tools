@@ -274,7 +274,15 @@ def main(root, machine, release):
     if not re.fullmatch(r"7\.(?:4(?:[.-][A-Za-z0-9_.+-]+)?|3\.11-arch1-2|2\.15-mipad2-integrated-lpat31)", release):
         sys.exit("仅检查 7.4、Arch 7.3.11-arch1-2 或 LPAT31。")
     print(f"Mi Pad 2 | {release} | 只读检查，不代表已通过实机验收")
-    inspect("触屏", "touch/check.sh")
+    touch = root / "sys/bus/i2c/devices/i2c-FTSC1000"
+    if (read(touch / "waiting_for_supplier") == "1" and
+            not (touch / "driver").is_symlink()):
+        print("触屏：FTSC1000 已注册，正在等待依赖设备；不要重复添加外置模块。")
+        if release in ("7.4.0-mipad2-ml1", "7.4.0-mipad2-ml2", "7.4.0-mipad2-map1",
+                       "7.4.0-mipad2-aud1", "7.4.0-mipad2-tg1"):
+            print("  持续等待时先核对 GPO1 复位控制器；参见 touchguard/README.md。")
+    else:
+        inspect("触屏", "touch/check.sh")
     inspect("屏幕背光", "backlight/check.sh")
     if release in ("7.4.0", "7.4.0-mipad2-ml1", "7.4.0-mipad2-ml2", "7.4.0-mipad2-map1",
                    "7.4.0-mipad2-aud1", "7.3.11-arch1-2"):
