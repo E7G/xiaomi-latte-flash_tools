@@ -90,6 +90,33 @@ class Overview(unittest.TestCase):
         put(self.pci / "other/device", "0x43ec")
         self.assertIn("唯一", quick.wifi(self.root))
 
+    def test_gauge_enumeration(self):
+        bus = self.root / "sys/bus"
+        node = bus / "acpi/devices/TXN27520:03"
+        client = bus / "i2c/devices/i2c-TXN27520:03"
+        put(node / "hid", "TXN27520")
+        put(node / "path", r"\_SB_.PCI0.I2C1.ANF1")
+        put(node / "status", "0")
+        self.assertIn("隐藏", quick.battery(self.root, "7.4.0"))
+        put(node / "status", "15")
+        client.mkdir(parents=True)
+        self.assertNotIn("0x55", quick.battery(self.root, "7.4.0"))
+        (client / "firmware_node").symlink_to(node)
+        for release in ("7.4.0", "7.3.11-arch1-2"):
+            self.assertIn("0x55", quick.battery(self.root, release))
+        for release in ("7.4.0-mipad2-aud1", "7.2.15-mipad2-integrated-lpat31"):
+            self.assertNotIn("0x55", quick.battery(self.root, release))
+        (client / "driver").symlink_to(bus / "i2c/drivers/test")
+        self.assertNotIn("0x55", quick.battery(self.root, "7.4.0"))
+        (client / "driver").unlink()
+        put(node / "path", r"\_SB_.PCI0.I2C1.ANF2")
+        self.assertNotIn("0x55", quick.battery(self.root, "7.4.0"))
+        (client.parent / "i2c-bq27520").mkdir()
+        self.assertIn("多个", quick.battery(self.root, "7.4.0"))
+        (client / "firmware_node").unlink()
+        client.rmdir()
+        self.assertIn("已有板级", quick.battery(self.root, "7.4.0"))
+
     def test_battery(self):
         supplies = self.root / "sys/class/power_supply"
         bus = self.root / "sys/bus/i2c"

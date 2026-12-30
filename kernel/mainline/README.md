@@ -36,6 +36,8 @@ bash kernel/mainline/quick/build.sh "$PWD/mipad2-modules"
 **已亮屏但没有亮度滑块？** 运行 `sh kernel/mainline/backlight/check.sh`。如果原版内核已枚举 BL02 但没有驱动，
 可[只编译一个临时背光模块](backlight/README.md)，不需要改 ACPI 或重编内核。尚待实机验证。
 
+**完全没有电池？** 先看一键检查，再按[枚举冲突指南](gauge/enum/README.md)区分固件隐藏、驱动未绑定和地址冲突。已有电池请跳过。
+
 **拔电后一直显示满电？** 先看一键检查的“电池”一行。已有电量计的原版内核可[只改一处放电判断](gauge/README.md)，不改充电参数。
 
 **只有 HDMI 或找不到板载声卡？** 先看一键检查的“板载音频”一行，再看[RT5659 分步诊断与 AUD1 独立构建](audio/README.md)。只装 UCM 不能补齐内核缺失的声卡驱动。

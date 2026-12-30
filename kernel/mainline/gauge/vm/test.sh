@@ -46,7 +46,7 @@ install -m644 "$source/$transport" "candidate/$transport"
 echo "$before  candidate/$transport" | sha256sum -c -
 (cd candidate; git apply --include="$transport" "$here/../../patches/03-power.patch")
 echo "$after  candidate/$transport" | sha256sum -c -
-cp "$here/gauge.c" sim/
+cp "$here"/{gauge.c,sim.h} sim/
 echo 'obj-m := gauge.o' > sim/Makefile
 kbuild() { make -s -C "$k" M="$work/$1" W=1 modules; }
 kbuild sim

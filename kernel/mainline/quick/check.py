@@ -129,14 +129,39 @@ def linked(path, target):
         return False
 
 
-def battery(root):
+def missing_gauge(root, release):
+    bus = root / "sys/bus"
+    clients = bus / "i2c/devices"
+    board = clients / "i2c-bq27520"
+    generic = list(clients.glob("i2c-TXN27520:*"))
+    devices = list((bus / "acpi/devices").glob("TXN27520:*"))
+    if len(generic) > 1 or (generic and board.exists()) or len(devices) > 1:
+        return "发现多个电量计候选，先核对设备归属，不要重复创建设备"
+    if board.exists():
+        return "已有板级 i2c-bq27520，请检查 bq27xxx_battery_i2c 绑定和探测日志，不要重复创建设备"
+    if len(devices) == 1:
+        node = devices[0]
+        if (read(node / "hid"), read(node / "path")) == ("TXN27520", r"\_SB_.PCI0.I2C1.ANF1"):
+            status = read(node / "status")
+            if (status == "15" and generic and generic[0].name == "i2c-" + node.name
+                    and linked(generic[0] / "firmware_node", node)
+                    and not (generic[0] / "driver").is_symlink()):
+                msg = "ANF1 已创建未绑定的 TXN27520；不要重复创建设备"
+                if release in ("7.4.0", "7.3.11-arch1-2"):
+                    msg += "。查日志是否有 bq27520 at 0x55 (-16)，见 gauge/enum/README.md"
+                return msg
+            if status == "0" and not generic:
+                return "固件隐藏 ANF1；检查原版 x86_android_tablets、PWM 和 I²C1 探测日志，不要强制启用 ACPI 节点"
+    if generic:
+        return "发现 TXN27520，但没有 bq27520 电池；检查 I²C 绑定，不要重复创建设备"
+    return "未找到 bq27520 电池，先检查板级枚举；状态补丁不负责创建设备"
+
+
+def battery(root, release=None):
     supplies = root / "sys/class/power_supply"
     gauges = [p for p in supplies.glob("bq27520-*") if re.fullmatch(r"bq27520-[0-9]+", p.name)]
     if not gauges:
-        clients = list((root / "sys/bus/i2c/devices").glob("i2c-TXN27520:*"))
-        if clients:
-            return "发现 TXN27520，但没有 bq27520 电池；检查 I²C 绑定，不要重复创建设备"
-        return "未找到 bq27520 电池，先检查板级枚举；状态补丁不负责创建设备"
+        return missing_gauge(root, release)
     if len(gauges) != 1 or read(gauges[0] / "type") != "Battery":
         return "电量计身份不明确，不判断充放电状态"
     gauge = gauges[0]
@@ -263,7 +288,7 @@ def main(root, machine, release):
     print("Wi-Fi：" + wifi(root))
     for name in ("brcmfmac4356-pcie.bin", NVRAM, HCD):
         print(f"  {name}：{firmware(root, release, name)}")
-    print("电池：" + battery(root))
+    print("电池：" + battery(root, release))
     print("板载音频：" + audio(root))
     print("  Intel SST：intel/fw_sst_22a8.bin：" + firmware(root, release, "fw_sst_22a8.bin", "intel"))
     print("  ALSA UCM：" + ucm(root))
