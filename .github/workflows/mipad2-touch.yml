@@ -34,7 +34,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential bc bison flex \
-            libssl-dev libelf-dev xz-utils qemu-system-x86 ovmf busybox-static cpio kmod acpica-tools zstd
+            libssl-dev libelf-dev xz-utils qemu-system-x86 ovmf busybox-static cpio kmod acpica-tools zstd libarchive-tools
       - name: Build unpatched upstream kernel (VM only)
         working-directory: kernel/mainline/touch/vm
         run: |
@@ -50,6 +50,24 @@ jobs:
           name: mipad2-mainline-kit
           path: ${{ runner.temp }}/kit/
           if-no-files-found: error
+          retention-days: 30
+      - name: Load the board radio files via the stock firmware loader (no radio hardware)
+        run: |
+          pkg=linux-firmware-broadcom-20261019-1-any.pkg.tar.zst
+          curl -fsSL --retry 3 --max-time 180 -o "$RUNNER_TEMP/$pkg" \
+            "https://archive.archlinux.org/packages/l/linux-firmware-broadcom/$pkg"
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/kit/mipad2-mainline-kit.tar.gz"
+          "$RUNNER_TEMP/mipad2-mainline-kit/mipad2" radio "$RUNNER_TEMP/radio" --download
+          (cd "$RUNNER_TEMP/radio"; sha256sum --strict -c SHA256SUMS)
+          bash kernel/mainline/bluetooth/firmware-vm/test.sh "$RUNNER_TEMP/$pkg" \
+            "$RUNNER_TEMP/radio" "$RUNNER_TEMP/kbuild" "$RUNNER_TEMP/kbuild/arch/x86/boot/bzImage" \
+            "$RUNNER_TEMP/radio-logs"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: mipad2-74-firmware-logs
+          path: ${{ runner.temp }}/radio-logs/
+          if-no-files-found: warn
           retention-days: 30
       - name: Test ACPI, GPIO, I2C-HID, evdev and cleanup in QEMU
         working-directory: kernel/mainline/touch/vm

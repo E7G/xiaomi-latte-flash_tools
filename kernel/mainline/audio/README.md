@@ -13,6 +13,8 @@ python3 -IB kernel/mainline/quick/check.py
   仅装 UCM 不会创建声卡。已打过补丁的内核也可能是 SST 未探测、固件或资源问题。
 - **有平台设备但没注册声卡**：检查 `cht-bsw-rt5659` 机器驱动和依赖；其存在本身不表示 ALSA 已注册。
 - **已注册声卡**：先看下方 SST 固件及四个项目 UCM 文件的检查，再查会话音频路由。
+  [历史双文件版](https://github.com/E7G/linux_latte/blob/785e54aeaabd9ff33d748ec4307823cddcbe32b4/fix_file/tests/mipad2-ucm-dual-kernel-validation.json)
+  的两个摘要完整匹配时，不要求额外的功放配置；新旧文件并存时请先核对归属，不混装。
   不将 HDMI、USB 声卡或卡号当成板载声卡。检查只看 sysfs 和磁盘，不开 PCM、不写混音器，
   不代表当前会话加载了这些文件。其他发行版的 UCM 目录可能不同；[项目参考文件](../README.md)不会自动安装。
 

@@ -40,6 +40,32 @@ echo '0330ce0ad99094ca431c42f9410850a9fbc111f075f4c470e201dd8458a03bcd  drivers/
 路径 `\_SB_.PCI0.URT1.BTH1` 且由父总线枚举时允许 ACPI 识别。
 父总线标记本身不证明 UART 可用；仍由上游 serdev 核对资源类型和控制器。
 
+## 先把 Wi-Fi 主固件、板级校准和蓝牙补丁分开
+
+普通用户运行 `python3 -IB kernel/mainline/quick/check.py`。Wi-Fi 没有接口时，先确认板载
+`14e4:43ec` 是否已绑定 `brcmfmac`。下列文件不是互相替代的：
+
+- `brcmfmac4356-pcie.bin` 是 Wi-Fi 主固件。Arch 的 `linux-firmware-broadcom` 包里
+  它和 `.clm_blob` 都可能是指向同包 `../cypress/` 的链接。不要只拷贝 `brcm/` 目录。
+  另有带机型名的 `.bin` 时也会检查。参考摘要只用于识别该版本，不建议降级。
+- `brcmfmac4356-pcie.Xiaomi Inc-Mipad2.txt` 是板级校准。保留机型名与空格，
+  不要用 Windows 的校准或通用 `.txt` 替换。已有匹配的压缩文件就无需再放未压缩副本。
+- `BCM4356A2.hcd` 是蓝牙固件补丁。设备没有枚举时，仅复制它不会创建 HCI。
+  如果磁盘文件匹配但驱动异常，再看本次启动日志和 initramfs，不因文件存在就断言已加载。
+
+只需准备后两项时，任选一行，普通用户运行。首行联网，第二行可完全离线：
+
+```bash
+bash kernel/mainline/quick/mipad2 radio "$HOME/latte-radio" --download
+bash kernel/mainline/quick/mipad2 radio "$HOME/latte-radio" --local /path/to/linux_latte/fix_file
+```
+
+把新目录复制去目标机后可运行 `(cd "$HOME/latte-radio" && sha256sum -c SHA256SUMS)`。
+文件位于该目录内的 `usr/lib/firmware/brcm/`，由你按发行版流程仅补缺少的一项。
+不修改校准、区域设置或 MAC，不替换现有文件，不卸载当前联网使用的驱动。
+使用 [固定来源](https://github.com/E7G/linux_latte/tree/785e54aeaabd9ff33d748ec4307823cddcbe32b4/fix_file)。
+若要准备相机、音频等全部八项，才需要 `support.py`。
+
 ## 原厂参考和配套文件
 
 - [7.2 的板型和串口路径](https://github.com/E7G/linux_latte/blob/785e54aeaabd9ff33d748ec4307823cddcbe32b4/drivers/acpi/x86/utils.c#L105-L114)
@@ -53,6 +79,17 @@ echo '0330ce0ad99094ca431c42f9410850a9fbc111f075f4c470e201dd8458a03bcd  drivers/
   解压后与项目文件相同，无需再拷一份。此包没有 BCM4356A2.hcd。模块别名不代表硬件已绑定。
 
 ## 可复现实验
+
+**固件文件路径**：使用 [工作流](../../../.github/workflows/mipad2-touch.yml) 的精简 7.4.0 内核、
+同一份 Arch 固件归档和上述无线配套目录。也可传入原版 Arch 7.3.11-arch1-2 的构建头和 vmlinuz。
+运行 `bash kernel/mainline/bluetooth/firmware-vm/test.sh PKG RADIO_DIR KBUILD VMLINUZ NEW_DIR`。
+需静态 BusyBox、bsdtar、cpio、kmod、QEMU 和 OVMF。仅在测试虚拟机中调用内核
+`request_firmware_direct`，检查缺失 Cypress 链接目标、完整发行包、补入 HCD、错误高优先级校准、
+替换为已校验的未压缩校准。两内核去除版本行后的输出摘要相同：
+`ea8f2577c79ad6ea297878d31d2d8ef055d8a2785c0de4ccef6224c218466731`。
+校验读取后的字节，不执行固件，不证明真实 Wi-Fi 连通、蓝牙配对或实际请求了哪个候选文件。
+
+**ACPI 与串口**：
 
 普通用户、x86-64 Linux、[CI 所列依赖](../../../.github/workflows/mipad2-bluetooth.yml)，
 使用新的输出目录。生成的两个极简内核均**关闭蓝牙协议栈**，仅作无磁盘 VM 对照，不可装机。

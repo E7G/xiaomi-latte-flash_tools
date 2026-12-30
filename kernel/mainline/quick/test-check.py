@@ -232,6 +232,21 @@ class Overview(unittest.TestCase):
         (sound / "card4/device").symlink_to(board)
         self.assertIn("不明确", quick.audio(self.root))
 
+    def test_two_file_ucm(self):
+        folder = self.root / quick.UCM
+        pair = {n: hashlib.sha256(n.encode()).hexdigest() for n in quick.UCM_PAIR}
+        with patch.dict(quick.UCM_PAIR, pair):
+            for name in pair:
+                put(folder / name, name)
+            self.assertIn("匹配项目双文件版", quick.ucm(self.root))
+            extra = folder / "FactoryAmplifiers.conf"
+            extra.symlink_to(folder / "missing")
+            self.assertIn("并存", quick.ucm(self.root))
+            extra.unlink()
+            put(folder / "HiFi.conf", "modified")
+            self.assertNotIn("匹配项目双文件版", quick.ucm(self.root))
+            self.assertIn("HiFi.conf", quick.ucm(self.root))
+
     def test_audio_files(self):
         name = "fw_sst_22a8.bin"
         put(self.fw / "brcm" / name, b"wrong")
@@ -256,6 +271,45 @@ class Overview(unittest.TestCase):
 
     def status(self):
         return quick.firmware(self.root, "7.4.0", quick.NVRAM)
+
+    def test_radio_filenames(self):
+        generic = "brcm/brcmfmac4356-pcie"
+        board = "brcm/brcmfmac4356-pcie.Xiaomi Inc-Mipad2.bin"
+        report = lambda: self.run_report("7.4.0")[1]
+        self.assertIn("未见 Wi-Fi 主固件", report())
+        put(self.fw / (generic + ".txt"), b"cal")
+        self.assertIn("通用 .txt", report())
+        put(self.fw / (board + ".xz"), lzma.compress(b"blob"))
+        self.assertIn(Path(board).name, report())
+        self.assertNotIn("未见 Wi-Fi 主固件", report())
+        put(self.fw / (generic + ".bin"), b"other")
+        put(self.fw / self.name, b"cal")
+        put(self.fw / "brcm" / quick.HCD, b"hcd")
+        put(self.root / "sys/module/brcmfmac/parameters/alternative_fw_path", "override")
+        log = report()
+        self.assertIn("已指定其他目录", log)
+        self.assertLess(log.index(Path(board).name), log.index("brcmfmac4356-pcie.bin"))
+        self.assertNotIn("通用 .txt", log)
+        self.assertNotIn("mipad2 radio", log)
+        self.assertIn("不同，不覆盖", log)
+
+    def test_arch_firmware_links(self):
+        name = "brcmfmac4356-pcie.bin"
+        link = self.fw / "brcm" / (name + ".zst")
+        link.parent.mkdir(parents=True)
+        link.symlink_to("../cypress/cyfmac4356-pcie.bin.zst")
+        put(self.config, gzip.compress(b"CONFIG_FW_LOADER_COMPRESS_ZSTD=y\n"))
+        self.assertIn("cypress", self.run_report("7.4.0")[1])
+        payload = b"data" * 150000
+        put(self.fw / "cypress/cyfmac4356-pcie.bin.zst",
+            subprocess.check_output(["zstd", "-qc"], input=payload))
+        with patch.dict(quick.ARCH_RADIO, {name: hashlib.sha256(payload).hexdigest()}):
+            self.assertIn("匹配 Arch", quick.firmware(self.root, "7.4.0", name))
+            board = "brcmfmac4356-pcie.Xiaomi Inc-Mipad2.bin"
+            (link.parent / (board + ".zst")).symlink_to(link.readlink())
+            self.assertIn("匹配 Arch", quick.firmware(self.root, "7.4.0", board))
+            put(self.fw / "updates/brcm" / name, b"another distro")
+            self.assertIn("不代表损坏", quick.firmware(self.root, "7.4.0", name))
 
     def test_priority(self):
         put(self.override, "/custom")

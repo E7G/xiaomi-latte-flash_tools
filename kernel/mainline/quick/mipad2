@@ -6,6 +6,10 @@ usage() {
 普通用户运行，不安装、不加载、不重启：
   ./mipad2                         在已开机的平板上只读检查（同 check）
   ./mipad2 build NEW_DIR           只编译检测到缺失且适用的触屏、背光模块
+  ./mipad2 radio NEW_DIR --local FIX_FILE
+                                   从本地目录核验并提取两份无线配套文件
+  ./mipad2 radio NEW_DIR --download
+                                   仅此选项联网，从固定提交下载并核验
   ./mipad2 patch LINUX_74 NEW_DIR FEATURE...
                                    在构建机上生成补丁，不改动输入源码
 FEATURE: bluetooth、anf1、discharge、exact、frames（任选一至五项，先看说明）
@@ -21,6 +25,7 @@ if [[ ! -d $quick && $here == */kernel/mainline/quick ]]; then quick=$here; fi
 case "${1-check}" in
     check) if (( $# <= 1 )); then exec python3 -IB "$quick/check.py"; fi ;;
     build) if (( $# == 2 )); then exec bash "$quick/build.sh" "$2"; fi ;;
+    radio) shift; exec python3 -IB "$quick/radio.py" "$@" ;;
     patch) if (( $# >= 4 && $# <= 8 )); then shift; exec bash "$quick/compose.sh" "$@"; fi ;;
 esac
 usage >&2

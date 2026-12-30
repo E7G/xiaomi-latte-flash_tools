@@ -1,7 +1,7 @@
 # 小米平板 2：先用现有内核，按需补功能
 
 这是给**已能开机**的 Linux 平板用的源码工具包，不是安装镜像。解压后进入 `mipad2-mainline-kit` 目录。
-下列命令都用普通用户运行，不联网、不安装、不改引导。不要删除原来的可启动内核。
+使用普通用户，不安装、不改引导。只有显式指定 `radio --download` 才会联网。不要删除原来的可启动内核。
 
 ### 1. 先检查
 
@@ -29,7 +29,21 @@
 下边框按键和屏幕方向另见[三键](../navkeys/README.md)、[旋转](../sensors/README.md)。
 [音频](../audio/README.md)只做诊断。包内不含固件、密钥或预编译内核。
 
-### 3. 确认必须改源码时，再选补丁
+### 3. Wi-Fi 或蓝牙缺文件？可以在另一台电脑准备
+
+先用 `./mipad2` 确认缺的是哪一项。已有匹配文件时不用再复制。
+Wi-Fi 主固件和 CLM 文件请使用发行版的 Broadcom 固件包，保留 `cypress` 目录和符号链接。
+要单独核验板级 NVRAM 和蓝牙 0268，以下两条**任选其一**，输出目录必须不存在：
+
+```bash
+./mipad2 radio "$HOME/latte-radio" --download
+./mipad2 radio "$HOME/latte-radio" --local /path/to/linux_latte/fix_file
+```
+
+下载版只取固定提交的两个文件。离线版只从指定目录读取。均核对大小与 SHA-256，
+不覆盖系统目录。参见[固件选择和核验](../bluetooth/README.md)。
+
+### 4. 确认必须改源码时，再选补丁
 
 仅面向干净的 [linux-7.4.tar.xz](https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.4.tar.xz)，
 SHA-256 `59e4a4492710120c2bbbb4308a230137d40e5c3addfda656ef443153f02c5db6`。

@@ -86,6 +86,11 @@ bash kernel/mainline/quick/compose.sh /path/to/linux-7.4 "$PWD/latte-review" blu
 
 **只有 HDMI 或找不到板载声卡？** 先看一键检查的“板载音频”一行，再看[RT5659 分步诊断与 AUD1 独立构建](audio/README.md)。只装 UCM 不能补齐内核缺失的声卡驱动。
 
+**Wi-Fi 或蓝牙缺文件？** 先确认发行版的 Broadcom 固件包是否完整，尤其不要漏掉 `cypress` 链接目标。
+需要单独准备板级 NVRAM 和蓝牙固件，可在能联网的 Linux 电脑上执行
+`bash kernel/mainline/quick/mipad2 radio "$HOME/latte-radio" --download`。
+[离线用法及验证边界](bluetooth/README.md)。不自动安装。
+
 **Wi-Fi 正常但没有板载蓝牙？** 运行 `sh kernel/mainline/bluetooth/check.sh`。先分辨固件隐藏和驱动未绑定，再看[单文件 ACPI 补丁](bluetooth/README.md)。
 
 **原版 7.4 已能启动，只缺加速度计方向？** 见[不编内核的方向规则和独立指南针修复](sensors/README.md)。

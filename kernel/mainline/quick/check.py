@@ -20,6 +20,11 @@ PINS = {
     NVRAM: "df28d50cf453d3e13a4125a2b2f80ffa48207e9562729edefdf30aa40e91d73d",
     HCD: "a0043d2b08feca9541c72ddff7a14bd4a8811151aa0a1a19df575019cf608ca6",
 }
+# Other releases may ship different valid blobs.
+ARCH_RADIO = {
+    "brcmfmac4356-pcie.bin": "ce4ed5a7389634c37c1920b0d70e12c4be17e43cc6f191800240c3aa02e20ca2",
+    "brcmfmac4356-pcie.clm_blob": "8107aa3926c7a4ec35d8a0c508d5b563fa8b0b4a146aa912d6f3b2b4c06c1e4f",
+}
 MACHINE = "cht-bsw-rt5659"
 UCM = Path("usr/share/alsa/ucm2/conf.d") / MACHINE
 ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
@@ -42,20 +47,22 @@ def compression(root):
             if f"CONFIG_FW_LOADER_COMPRESS_{option}=y".encode() in config]
 
 
-def unpack(path, suffix):
-    # Only the two small board assets need comparison. Bound the output and
-    # the entire wait, including a stream that produces no bytes.
+def unpack(path, suffix, limit):
+    # Read via stdin: zstd can skip symlinks supplied as filenames.
+    # Bound the output and time, including a stream producing no bytes.
     tool = {".zst": "zstd", ".xz": "xz"}[suffix]
-    with subprocess.Popen([tool, "-dc", "--", path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                          env=ENV) as proc, selectors.DefaultSelector() as selector:
+    with (path.open("rb") as source,
+          subprocess.Popen([tool, "-dc"], stdin=source, stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, env=ENV) as proc,
+          selectors.DefaultSelector() as selector):
         try:
             selector.register(proc.stdout, selectors.EVENT_READ)
             end = time.monotonic() + 5
             data = bytearray()
-            while len(data) <= 65536:
+            while len(data) <= limit:
                 if time.monotonic() >= end or not selector.select(end - time.monotonic()):
                     raise TimeoutError
-                chunk = os.read(proc.stdout.fileno(), 65537 - len(data))
+                chunk = os.read(proc.stdout.fileno(), limit + 1 - len(data))
                 if not chunk:
                     if proc.wait(timeout=max(0, end - time.monotonic())):
                         return None
@@ -68,19 +75,27 @@ def unpack(path, suffix):
 
 
 def matches(path, name, suffix):
-    if name not in PINS:
+    # Mi Pad 2 installations may have a board alias pointing at Cypress.
+    # Compare with the same reference, never infer that another build is bad.
+    reference = name.replace(".Xiaomi Inc-Mipad2.bin", ".bin")
+    if name not in PINS and reference not in ARCH_RADIO:
         return "存在，未核验版本"
+    limit = (1 << 20) if reference in ARCH_RADIO else 65536
     try:
         if suffix:
-            data = unpack(path, suffix)
+            data = unpack(path, suffix, limit)
             if data is None:
                 return "解压失败"
         else:
             with path.open("rb") as f:
-                data = f.read(65537)
+                data = f.read(limit + 1)
     except (OSError, subprocess.SubprocessError):
         return "未能核验"
-    return "匹配项目版本" if hashlib.sha256(data).hexdigest() == PINS[name] else "与项目版本不同，不覆盖"
+    digest = hashlib.sha256(data).hexdigest()
+    if reference in ARCH_RADIO:
+        return ("匹配 Arch 20261019-1" if digest == ARCH_RADIO[reference] else
+                "与 Arch 参考包不同，不代表损坏，不覆盖")
+    return "匹配项目版本" if digest == PINS[name] else "与项目版本不同，不覆盖"
 
 
 def firmware(root, release, name, vendor="brcm"):
@@ -92,11 +107,14 @@ def firmware(root, release, name, vendor="brcm"):
     paths = [root / override.lstrip("/")] if override else []
     paths += [fw / "updates" / release, fw / "updates", fw / release, fw]
     supported = compression(root)
+    dangling = False
     for suffix in [""] + ([".zst", ".xz"] if supported is None else supported):
         for directory in paths:
             path = directory / vendor / (name + suffix)
             try:
                 if not path.is_file():
+                    if path.is_symlink() and not path.exists():
+                        dangling = True
                     continue
                 if path.stat().st_size == 0:
                     return "发现空文件，需核查固件优先级"
@@ -106,7 +124,44 @@ def firmware(root, release, name, vendor="brcm"):
             if suffix and supported is None:
                 result += "，未确认内核解压支持"
             return result
-    return "未找到可用文件"
+    return "断开的固件链接，检查目标文件" if dangling else "未找到可用文件"
+
+
+def radio_files(root, release):
+    # brcmfmac first asks for each complete DMI-specific name (including
+    # .bin), then tries the generic name. These are on-disk candidates,
+    # never proof of which file the device used. Report both if present.
+    prefix = "brcmfmac4356-pcie"
+    board_bin = NVRAM.removesuffix(".txt") + ".bin"
+    generic_bin = prefix + ".bin"
+    generic_txt = prefix + ".txt"
+    clm = prefix + ".clm_blob"
+    override = root / "sys/module/brcmfmac/parameters/alternative_fw_path"
+    try:
+        custom = bool(override.read_text().strip())
+    except FileNotFoundError:
+        custom = False
+    except (OSError, UnicodeError):
+        custom = None
+    if custom:
+        print("  brcmfmac 已指定其他目录，下列只检查标准文件名。")
+    elif custom is None:
+        print("  普通用户无法读取 brcmfmac 路径参数，下列只检查标准文件名。")
+    reports = {n: firmware(root, release, n) for n in
+               (board_bin, generic_bin, clm, NVRAM, generic_txt, HCD)}
+    missing = "未找到可用文件"
+    for name, status in reports.items():
+        if name in (board_bin, generic_txt) and status == missing:
+            continue
+        print(f"  {name}：{status}")
+    if reports[board_bin] == reports[generic_bin] == missing:
+        print("  未见 Wi-Fi 主固件，先核对发行版的 Broadcom 固件；板级 NVRAM 不能代替 .bin。")
+    if any(reports[n].startswith("断开") for n in (generic_bin, clm)):
+        print("  Arch 的 brcm 链接依赖同包的 cypress 目录；不要只提取 brcm 子目录。")
+    if reports[NVRAM] == missing and reports[generic_txt] != missing:
+        print("  通用 .txt 不能确认是本机校准文件，不要直接改名。")
+    if missing in (reports[NVRAM], reports[HCD]):
+        print("  缺少板级参考文件，可在另一台电脑用 mipad2 radio 准备，见 bluetooth/README.md。")
 
 
 def wifi(root):
@@ -222,6 +277,13 @@ def audio(root):
             "原版 7.4 缺此匹配，仅装 UCM 不够，见 audio/README.md")
 
 
+# linux_latte fix_file/tests/mipad2-ucm-dual-kernel-validation.json
+UCM_PAIR = {
+    "cht-bsw-rt5659.conf": "9b462faa50a7bebb04409fe4003208574824383e60ed69695d0af88e3e3c420d",
+    "HiFi.conf": "115f9b103c42cff6ecbb67b9ae0a32cc1139d77bf44a3b9ccb727903739e6a22",
+}
+
+
 def ucm(root):
     # Reuse the offline manifest, not support.py's download entry point.
     data = runpy.run_path(str(BASE / "support.py"))
@@ -229,18 +291,24 @@ def ucm(root):
                 if directory == str(UCM) + "/"]
     if len(profiles) != 4:
         return "未确认项目清单"
-    bad = []
-    for name, digest in profiles:
+    found = {}
+    for name, _ in profiles:
         path = root / UCM / name
         try:
             if path.is_file():
                 with path.open("rb") as f:
                     content = f.read(65537)
-                if len(content) <= 65536 and hashlib.sha256(content).hexdigest() == digest:
-                    continue
+                if len(content) <= 65536:
+                    found[name] = hashlib.sha256(content).hexdigest()
         except OSError:
             pass
-        bad.append(name)
+    if all(found.get(name) == digest for name, digest in UCM_PAIR.items()):
+        extra = [name for name, _ in profiles if name not in UCM_PAIR
+                 and os.path.lexists(root / UCM / name)]
+        if extra:
+            return "双文件版与额外功放文件并存，请核对来源，不覆盖"
+        return "匹配项目双文件版（不需补四文件版的功放配置，未检查会话加载）"
+    bad = [name for name, digest in profiles if found.get(name) != digest]
     if bad:
         return "项目目录下缺失、不可读或版本不同：" + "、".join(bad) + "（不覆盖）"
     return "4 个文件匹配项目版本（未检查当前会话是否加载）"
@@ -295,8 +363,7 @@ def main(root, machine, release):
         print("自动旋转：跳过原版 7.4 专用的方向规则")
     inspect("蓝牙", "bluetooth/check.sh")
     print("Wi-Fi：" + wifi(root))
-    for name in ("brcmfmac4356-pcie.bin", NVRAM, HCD):
-        print(f"  {name}：{firmware(root, release, name)}")
+    radio_files(root, release)
     print("电池：" + battery(root, release))
     print("板载音频：" + audio(root))
     print("  Intel SST：intel/fw_sst_22a8.bin：" + firmware(root, release, "fw_sst_22a8.bin", "intel"))
