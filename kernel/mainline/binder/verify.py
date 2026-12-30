@@ -22,7 +22,8 @@ FALLBACK = "b6dc61cae805acc46396af2bd718bd5cd95eafd48535aad9738ae4c0a3369bca"
 KERNEL = "vmlinuz-" + REL
 ARCHIVE = f"modules-{REL}.tar.zst"
 CONFIG = "config-" + REL
-PIN = None
+# GitHub run 52667279543, artifact 18207531728, source 6ec4819c33cd6f9ad9bf86534a8d6a70cf1297ba.
+PIN = "e7fd4e4c252bceb7881e2d2bd9923ad4683d871cf7600fbc9ca0ca6d8770df0d"
 
 
 def need(ok, reason):
@@ -250,6 +251,18 @@ def check_logs(vm):
         "ML2: early ACM unavailable" in (vm / "no-udc/console").read_text(errors="replace"),
         "missing no-UDC evidence",
     )
+    # Cross-check the summaries against the original QEMU captures. Mirror
+    # test-rollback.sh's CSI removal; do not otherwise strip or trim text.
+    for source, cleaned in [
+        (ip / "qemu.log", ip / "guest.txt"),
+        (vm / "no-udc/log", vm / "no-udc/console"),
+        (rb / "first.serial.log", rb / "first.clean.log"),
+        (rb / "second.serial.log", rb / "second.clean.log"),
+    ]:
+        data = source.read_bytes()
+        if source.parent == rb:
+            data = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", data)
+        need(data.replace(b"\r", b"") == cleaned.read_bytes(), "raw log " + source.name)
     print("PASS: IPC v8, no-UDC, Btrfs one-shot and LPAT31 rollback records")
 
 
@@ -343,6 +356,11 @@ def verify(root, tmp):
         manifest(case / "tested.sha256", images)
     iphash = (ip / "tested.sha256").read_text().splitlines()
     need(len(iphash) == 3 and iphash[0] == hashes[KERNEL] + "  vmlinuz", "ipc kernel")
+    need(
+        re.fullmatch(r"[a-f0-9]{64}  root/ipc", iphash[1])
+        and re.fullmatch(r"[a-f0-9]{64}  ramdisk\.gz", iphash[2]),
+        "ipc test inputs",
+    )
     prefix = "fit/@/var/lib/mipad2-kernel/"
     manifest(
         rb / "images.sha256",

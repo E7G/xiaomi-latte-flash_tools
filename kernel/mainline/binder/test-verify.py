@@ -38,6 +38,10 @@ def main():
         stage = lab["verify"](root, tmp)
         vm = root / "vm"
         for name, marker, reason in (
+            ("ipc/qemu.log", b"ML2_BINDER_IPC_ROUNDTRIP_OK", "raw log qemu.log"),
+            ("no-udc/log", b"ML2_SWITCH_ROOT_PASS", "raw log log"),
+            ("rollback/first.serial.log", b"ML2_SWITCH_ROOT_PASS", "raw log first.serial.log"),
+            ("rollback/second.serial.log", b"QUAL_LPAT31_PASS=1", "raw log second.serial.log"),
             ("ipc/guest.txt", b"ML2_BINDER_IPC_ROUNDTRIP_OK", "log guest.txt"),
             ("ipc/result.txt", b"anbox-hwbinder", "ipc marks"),
             (

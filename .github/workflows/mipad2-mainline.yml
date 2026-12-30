@@ -68,12 +68,18 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Verify the pinned ML2 ZIP for an unchanged PR recipe
+        id: reference
+        if: github.event_name == 'pull_request'
+        run: bash kernel/mainline/binder/replay.sh
       - name: Build a separate signed kernel, boot it and exchange Binder messages
+        if: steps.reference.outputs.reused != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends busybox-static binutils
           JOBS=4 bash kernel/mainline/binder/container.sh "$RUNNER_TEMP/ml2"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.reference.outputs.reused != 'true'
         with:
           name: mipad2-7.4-ml2-binder-lab
           if-no-files-found: error

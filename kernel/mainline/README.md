@@ -5,7 +5,7 @@
 这不是“原版内核零补丁支持”，也不代表补丁已进入上游。仅适用于这里锁定的 7.4，不自动追踪新版。
 
 **需要 Waydroid 的 Binder 接口？** 下方 ML1 不含该驱动。另有 [ML2 编译与虚拟机验证](binder/README.md)，
-用 `bash kernel/mainline/binder/build.sh` 编译带上游 Rust Binder 的独立候选；它不属于 ML1 实机试验包。
+可[直接下载 ML2 实验包](https://github.com/E7G/xiaomi-latte-flash_tools/releases/download/mipad2-74-ml2-binder-lab-20261230/mipad2-7.4-ml2-binder-lab.zip)，用 `python3 -I -B kernel/mainline/binder/verify.py mipad2-7.4-ml2-binder-lab.zip` 核验。ML2 不属于 ML1 实机试验包。
 
 ## 直接复核已构建的包（无需编译）
 
