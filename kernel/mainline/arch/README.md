@@ -51,6 +51,8 @@ cat "$out/no-udc/result" "$out/rollback/result.txt"
 - `test-rollback.sh SLOT LPAT31归档 新目录`：GRUB 从同一张临时 GPT 磁盘的 Btrfs @ 读取真实 ML1 镜像和生成的 initramfs；
   通过 menu.py 生成候选项，把实体机控制台改成 VM 串口。检查 systemd 切换到 Btrfs 根、PID 1、强制签名状态，再次启动原 LPAT31 内核并验证 grubenv。
   LPAT31 使用测试 PID 1 和临时 initramfs，并非完整平板用户空间。两项 VM 都只用模拟 USB 磁盘，不覆盖真实 eMMC、GPIO 或 USB 连接。
+- `test-rollback.sh 固定ZIP LPAT31归档 新目录 --systemd`：[完整用户空间回退测试](../tablet/README.md)。
+  额外在无网卡、无 USB 设备控制器的 QEMU 中进入 Arch 多用户目标，验证签名模块及定时重启，随后从同一磁盘启动 LPAT31。不是平板启动命令。
 - `test-handoff.sh /path/to/linux_latte/fix_file/packages/mipad2-usb-serial/mipad2-usb-serial`：
   需要 bubblewrap 和非特权用户命名空间。对照固定的 [785e54a 服务](https://github.com/E7G/linux_latte/tree/785e54aeaabd9ff33d748ec4307823cddcbe32b4/fix_file/packages/mipad2-usb-serial)，在假 sysfs 验证 DMI、UDC 占用及接管不重绑，不访问宿主 USB。
 

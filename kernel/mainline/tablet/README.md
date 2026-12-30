@@ -50,3 +50,29 @@ bash kernel/mainline/tablet/test-stage.sh /path/to/mipad2-7.4-ml1-lab.zip /path/
 ```
 
 可用 ARCH_USR 指定独立 Arch SDK 的 usr 目录。测试使用真实内核、模块、压缩 Btrfs 镜像、GRUB 工具和临时文件系统；DMI、服务、USB、挂载信息、loop 操作及原有 initramfs 是模拟数据。GRUB 2.16 可能报告无法探测 tmpfs 的文件系统，此处仍要求环境块读写与比较成功。覆盖错误机型、低电量、符号链接、软件包事务、RTC、Secure Boot、冲突菜单、过期 boot ID、错误 ZIP、读回损坏、USB 中断、重复写入、缺模块及内核与本地收据同时变更。此测试不使用宿主块设备或真实平板。
+
+### 在电脑上试跑完整的 ML1 → LPAT31 回退
+
+在干净的 Arch x86_64 测试环境以普通用户执行，输出目录必须不存在。除了上节依赖，还需
+base-devel、cpio、gzip、mtools、dosfstools、gptfdisk、edk2-ovmf、qemu-system-x86、
+qemu-system-x86-firmware、systemd、dbus-broker、dbus 和 kbd。预留 3 GiB 临时空间。可设 ARCH_USR 指向最小 Arch
+SDK 的 usr；键盘映射和 D-Bus 默认配置取自测试机的 /usr/share。
+会在独立用户命名空间里用镜像自身的动态加载器检查依赖。若报 Incomplete Arch guest dependencies，
+请使用版本配套的 SDK，不要靠宿主的 LD_LIBRARY_PATH 或替换库链接绕过。
+
+```bash
+bash kernel/mainline/arch/test-rollback.sh \
+  /path/to/mipad2-7.4-ml1-lab.zip /path/to/mipad2-72-lpat31.tar.zst \
+  "$PWD/ml1-systemd-result" --systemd
+```
+
+该模式只认上表两个 ZIP，先验证签名模块和归档内已有记录，再构造临时 UEFI、ESP 和 Btrfs @。
+不接入网卡或外部 USB 设备。GRUB 消耗单次项后，原包串口镜像在没有 UDC 的情况下继续进入 Arch。
+要求真实根上的 systemd 到达多用户目标，开启签名强制检查并装入 veth、brcmutil、cfg80211、brcmfmac。
+在虚拟机内额外检查包管理锁、重复或冲突的启动参数及仿冒定时器名字均会被拒绝。
+仅在该 QEMU 测试根内，定时器于激活 75 秒后检查 ML1、DMI、启动参数、挂载、包管理锁及
+已消费的 grubenv 摘要；检查成功才请求正常重启。**同一虚拟机**须自动回到 LPAT31 并由测试 PID 1
+关机。检查输出目录的 result.txt、first.clean.log 和 first.env；不能只看 ML1 的启动标记。
+
+vm/ 下的单元仅供模拟，不能安装到平板。此测试不是实机看门狗，不处理内核硬挂或切根失败；
+没有验证真实 eMMC、USB 枚举、无线连接、桌面或 LPAT31 用户空间。普通三参数 CI 测试仍使用精简 PID 1。

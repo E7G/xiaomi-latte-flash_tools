@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-only
+[Unit]
+ConditionVirtualization=qemu
+ConditionPathExists=/ML1-ROOT-AT
+Description=Bounded Mi Pad 2 ML1 console trial
+DefaultDependencies=no
+ConditionKernelCommandLine=systemd.wants=mipad2-ml1-return.timer
+ConditionKernelCommandLine=systemd.unit=multi-user.target
+ConditionPathExists=!/etc/initrd-release
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Timer]
+OnActiveSec=180s
+AccuracySec=1s

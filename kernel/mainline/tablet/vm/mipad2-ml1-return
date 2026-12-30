@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Only a consumed, console-only ML1 trial may request an ordinary reboot.
+set -Eeuo pipefail
+export PATH=/usr/bin LC_ALL=C
+[[ $EUID == 0 && ! -e /etc/initrd-release ]]
+[[ $(uname -r) == 7.4.0-mipad2-ml1 ]]
+[[ $(cat /sys/class/dmi/id/sys_vendor) == 'Xiaomi Inc' ]]
+[[ $(cat /sys/class/dmi/id/product_name) == Mipad2 ]]
+[[ $(cat /sys/module/module/parameters/sig_enforce) == Y ]]
+read -ra args < /proc/cmdline
+# This script never reboots. The VM unit alone has SuccessAction=reboot.
+# Parse the actual kernel command line; do not accept caller overrides.
+check_args() {
+    local image=0 count=0 wants=0 arg
+    for arg; do
+        case $arg in
+            BOOT_IMAGE=*)
+                [[ $arg =~ ^BOOT_IMAGE=\(hd[0-9]+,gpt2\)/@/var/lib/mipad2-kernel/7\.4\.0-mipad2-ml1/vmlinuz$ ]] || return 2
+                ((++image)) ;;
+            systemd.wants=mipad2-ml1-return.timer) ((++wants)) ;;
+            systemd.unit=multi-user.target) ((++count)) ;;
+            systemd.unit=*|single|rescue|emergency|[0-6]) return 2 ;;
+        esac
+    done
+    [[ $count == 1 && $wants == 1 && $image == 1 ]]
+}
+check_args "${args[@]}"
+[[ ! -e /var/lib/pacman/db.lck && ! -L /var/lib/pacman/db.lck ]] || exit 3
+[[ $(findmnt -rn -o FSTYPE --mountpoint /) == btrfs ]]
+[[ $(findmnt -rn -o FSTYPE --mountpoint /boot) == vfat ]]
+# Exact consumed GRUB environment from LPAT31 and the ML1/LPAT31 GRUB VM.
+echo 'cd98b4db18991cc4765b2cb32c9490f02892e53091edc857a4fe2600223f299c  /boot/grub/grubenv' | sha256sum -c -
+echo ML1_REQUEST_STABLE_RETURN

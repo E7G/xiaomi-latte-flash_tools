@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-2.0-only
+[Unit]
+ConditionVirtualization=qemu
+ConditionPathExists=/ML1-ROOT-AT
+Description=Return from the isolated Mi Pad 2 ML1 console trial
+DefaultDependencies=no
+ConditionKernelCommandLine=systemd.wants=mipad2-ml1-return.timer
+ConditionKernelCommandLine=systemd.unit=multi-user.target
+ConditionPathExists=!/etc/initrd-release
+Conflicts=shutdown.target
+Before=shutdown.target
+RequiresMountsFor=/boot
+# Only a successful check may request a normal shutdown/reboot transaction.
+SuccessAction=reboot
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bash /usr/local/libexec/mipad2-ml1-return
+TimeoutStartSec=25s
+StandardOutput=journal+console
+StandardError=journal+console

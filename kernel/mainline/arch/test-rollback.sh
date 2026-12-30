@@ -5,19 +5,29 @@ set -Eeuo pipefail
 umask 077
 export LC_ALL=C
 here=$(cd -- "$(dirname -- "$0")" && pwd -P)
-slot=$(realpath -e "${1:?prepared ML1 slot}")
+vm=$here/../tablet/vm
+case "$#:${4:-}" in
+    3:) systemd_test=0 ;;
+    4:--systemd) systemd_test=1; [[ $EUID != 0 ]] ;;
+    *) echo "usage: $0 SLOT LPAT31 OUT | $0 PINNED_ZIP LPAT31 OUT --systemd" >&2; exit 2 ;;
+esac
+slot=$(realpath -e "$1")
 lp=$(realpath -e "${2:?LPAT31 archive}")
 mkdir "${3:?new evidence directory}"
 out=$(realpath -e "$3")
+work=$(mktemp -d -t ml1-grub.XXXXXXXX)
+trap 'rm -rf -- "$work"' EXIT
+cd "$work"
+if ((systemd_test)); then
+    python3 -I -B "$vm/unpack.py" "$slot" | tee "$out/verified.txt"
+    slot=$work/lab/arch/slot
+fi
 (cd "$slot"; sha256sum --quiet -c SHA256SUMS; sha256sum vmlinuz initramfs-serial.img) > "$out/tested.sha256"
 ml1=7.4.0-mipad2-ml1
 stable=7.2.15-mipad2-integrated-lpat31
 sid=mipad2-7215-lpat31-once
 tid=mipad2-740-ml1-once
 uuid=133317a7-4bbc-4083-8d38-a5e4dbece330
-work=$(mktemp -d -t ml1-grub.XXXXXXXX)
-trap 'rm -rf -- "$work"' EXIT
-cd "$work"
 mkdir -p fit/"@"/var/lib/mipad2-kernel/"$ml1" fit/"@"/var/lib/mipad2-kernel/"$stable"
 path="fit/@/var/lib/mipad2-kernel"
 cp "$slot/vmlinuz" "$slot/initramfs-serial.img" "$path/$ml1/"
@@ -28,15 +38,26 @@ sha256sum "$path/"*/vmlinuz > "$out/images.sha256"
 # Same ML1 initramfs that would be staged. The fallback only tests its
 # actual kernel reaching PID 1, not the installed LPAT31 userspace.
 root=fit/@
-mkdir -p "$root"/{dev,sys,proc,run,etc,usr/bin,usr/lib,sbin,tmp} stable-root/{dev,proc,sys}
-printf 'NAME=ML1-test\nID=ml1-test\n' > "$root/usr/lib/os-release"
-ln -s ../usr/lib/os-release "$root/etc/os-release"
-touch "$root/ML1-ROOT-AT"
-gcc -Os -static -Wall -Wextra -Werror -march=x86-64 "$here/switch-root.c" -o "$root/sbin/init"
+mkdir -p stable-root/{dev,proc,sys}
+size=224
+mkfs=(mkfs.btrfs)
+args=(-no-reboot -smbios type=1,manufacturer=CodexFixture,product=Mipad2)
+if ((systemd_test)); then
+    bash "$vm/make-root.sh"
+    size=768
+    mkfs=(unshare -Ur mkfs.btrfs)
+    args=(-smbios "type=1,manufacturer=Xiaomi Inc,product=Mipad2")
+else
+    mkdir -p "$root"/{dev,sys,proc,run,etc,usr/bin,usr/lib,sbin,tmp}
+    printf 'NAME=ML1-test\nID=ml1-test\n' > "$root/usr/lib/os-release"
+    ln -s ../usr/lib/os-release "$root/etc/os-release"
+    touch "$root/ML1-ROOT-AT"
+    gcc -Os -static -Wall -Wextra -Werror -march=x86-64 "$here/switch-root.c" -o "$root/sbin/init"
+fi
 gcc -Os -static -Wall -Wextra -Werror -march=x86-64 "$here/fallback.c" -o stable-root/init
 (cd stable-root; find . -print0 | sort -z | cpio --quiet -o --null -H newc --owner=0:0 | gzip -1) > "$path/$stable/initramfs-serial.img"
-truncate -s 224M btrfs.raw
-mkfs.btrfs -f --nodiscard -U "$uuid" -O ^block-group-tree --subvol rw:@ --compress zstd:3 -r fit btrfs.raw > "$out/btrfs.txt"
+truncate -s "${size}M" btrfs.raw
+"${mkfs[@]}" -f --nodiscard -U "$uuid" -O ^block-group-tree --subvol rw:@ --compress zstd:3 -r fit btrfs.raw > "$out/btrfs.txt"
 for rel in "$ml1" "$stable"; do
     for f in vmlinuz initramfs-serial.img; do
         grub-fstest btrfs.raw cmp "/@/var/lib/mipad2-kernel/$rel/$f" "$path/$rel/$f"
@@ -49,12 +70,12 @@ serial --unit=0 --speed=115200
 terminal_input serial
 terminal_output serial
 search --no-floppy --file --set=envroot /mipad2-ml1-fixture
-load_env -f "($envroot)/grubenv"
+load_env -f "($envroot)/grub/grubenv"
 set default="$saved_entry"
 if [ -n "$next_entry" ]; then
     set trial_entry="$next_entry"
     set next_entry=
-    if save_env -f "($envroot)/grubenv" next_entry; then
+    if save_env -f "($envroot)/grub/grubenv" next_entry; then
         echo QUAL_ONE_SHOT_CONSUMED=1
         set default="$trial_entry"
     else
@@ -74,6 +95,9 @@ menuentry 'Stable' --id mipad2-7215-lpat31-once {
 }
 BASE
 python3 "$here/../tools/menu.py" baseline "$uuid" > trial
+if ((systemd_test)); then
+    sed -i '/^    linux /s/$/ systemd.unit=multi-user.target systemd.wants=mipad2-ml1-return.timer systemd.wants=guest-proof.service systemd.show_status=yes systemd.log_color=no systemd.imds=no systemd.journald.forward_to_console=1/' trial
+fi
 for entry in trial baseline; do
     sed -e 's/console=ttyGS0,115200n8 console=tty0/console=ttyS0,115200 systemd.log_target=console/' "$entry" >> grub.cfg
 done
@@ -90,36 +114,40 @@ truncate -s 80M esp.raw
 mkfs.fat -F32 -n ML1TRIAL esp.raw
 mmd -i esp.raw ::EFI ::EFI/BOOT
 mcopy -i esp.raw BOOTX64.EFI ::EFI/BOOT/BOOTX64.EFI
-mcopy -i esp.raw grubenv mipad2-ml1-fixture ::
-truncate -s 309M vm.raw
-sgdisk -o -n 1:2048:+80M -t 1:ef00 -n 2:165888:+224M -t 2:8300 vm.raw > "$out/gpt-create.txt"
+mmd -i esp.raw ::grub
+mcopy -i esp.raw grubenv ::grub/grubenv
+mcopy -i esp.raw mipad2-ml1-fixture ::
+truncate -s "$((size + 85))M" vm.raw
+sgdisk -o -n 1:2048:+80M -t 1:ef00 -n 2:"165888:+${size}M" -t 2:8300 vm.raw > "$out/gpt-create.txt"
 sgdisk -p vm.raw > "$out/gpt.txt"
 awk '$1==1 && $2==2048{a=1} $1==2 && $2==165888{b=1} END{exit !(a&&b)}' "$out/gpt.txt"
 dd if=esp.raw of=vm.raw bs=1M seek=1 conv=notrunc,sparse status=none
 dd if=btrfs.raw of=vm.raw bs=1M seek=81 conv=notrunc,sparse status=none
 firm=${OVMF_DIR:-/usr/share/edk2/x64}
-args=()
 if [[ -n ${QEMU_DATA:-} ]]; then args+=(-L "$QEMU_DATA"); fi
 cp "$firm/OVMF_VARS.4m.fd" vars.fd
 guest() {
     local n="$1"
-    timeout 180s qemu-system-x86_64 \
+    timeout 270s qemu-system-x86_64 \
         "${args[@]}" -machine q35,accel=tcg \
         -cpu Westmere,family=6,model=76,stepping=3,movbe=on,rdrand=on,avx=off,avx2=off,bmi1=off,bmi2=off \
-        -smp 2 -m 1408 -nodefaults -display none -vga none -serial stdio -monitor none -nic none -no-reboot \
-        -smbios type=1,manufacturer=CodexFixture,product=Mipad2 \
+        -smp 2 -m 1408 -nodefaults -display none -vga none -serial stdio -monitor none -nic none \
         -drive "if=pflash,format=raw,readonly=on,file=$firm/OVMF_CODE.4m.fd" \
         -drive if=pflash,format=raw,file=vars.fd -device qemu-xhci,id=hc \
         -drive if=none,id=trial,format=raw,file=vm.raw -device usb-storage,bus=hc.0,drive=trial,bootindex=1 \
         < /dev/null > "$out/$n.serial.log" 2>&1
     sed -E $'s/\x1b\\[[0-?]*[ -/]*[@-~]//g' "$out/$n.serial.log" | tr -d '\r' > "$out/$n.clean.log"
-    mcopy -i 'vm.raw@@1048576' ::grubenv "$out/$n.grubenv"
+    mcopy -i 'vm.raw@@1048576' ::grub/grubenv "$out/$n.grubenv"
     grub-editenv "$out/$n.grubenv" list > "$out/$n.env"
     grep -Fxq "saved_entry=$sid" "$out/$n.env"
     grep -Fxq next_entry= "$out/$n.env"
     if grep -Eq 'QUAL_(GRUBENV_WRITE_FAILED|FAILURE)=|Kernel panic|ML1_SWITCH_ROOT_FAIL|BUG:|Oops:' "$out/$n.clean.log"; then return 19; fi
 }
 guest first
+if ((systemd_test)); then
+    bash "$vm/check.sh" "$out"
+    exit 0
+fi
 for mark in QUAL_ONE_SHOT_CONSUMED=1 ML1_SWITCH_ROOT_PASS; do
     grep -Fx "$mark" "$out/first.clean.log"
 done
