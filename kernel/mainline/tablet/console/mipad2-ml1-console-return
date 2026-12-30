@@ -1,0 +1,20 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# SuccessAction belongs to the unit. Running this check alone never reboots.
+set -euo pipefail
+export LC_ALL=C PATH=/usr/bin
+[[ $EUID == 0 && ! -e /etc/initrd-release ]]
+[[ $(uname -r) == 7.4.0-mipad2-ml1 ]]
+[[ $(cat /sys/class/dmi/id/sys_vendor) == 'Xiaomi Inc' ]]
+[[ $(cat /sys/class/dmi/id/product_name) == Mipad2 ]]
+[[ $(cat /sys/module/module/parameters/sig_enforce) == Y ]]
+[[ $(findmnt -rn -o SOURCE,FSTYPE --mountpoint /) == '/dev/mmcblk0p2[/@] btrfs' ]]
+[[ $(findmnt -rn -o SOURCE,FSTYPE --mountpoint /boot) == '/dev/mmcblk0p1 vfat' ]]
+[[ ! -e /var/lib/pacman/db.lck && ! -L /var/lib/pacman/db.lck ]] || exit 3
+[[ ! -s /run/systemd/shutdown/scheduled ]]
+check_args() { [[ $1 == '@CMDLINE@' ]]; }
+check_args "$(cat /proc/cmdline)"
+sha256sum --strict -c - <<'PINS'
+@PINS@
+PINS
+echo ML1_CONSOLE_RETURN_VERIFIED

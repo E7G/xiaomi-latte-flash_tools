@@ -1,6 +1,8 @@
 # Mi Pad 2：在 LPAT31 旁准备 ML1（实验）
 
-这里的命令只适用于已经有 LPAT31、Btrfs @ 和独立 ESP 的本项目实机布局。**不是刷机包，不会替换当前内核，不会向 ESP 写入菜单或选择下次启动，也不会重启。** 目前通过的是隔离测试，不是平板启动验收。
+这里的 stage.py 只适用于已经有 LPAT31、Btrfs @ 和独立 ESP 的本项目实机布局。**不是刷机包，不会替换当前内核，不会向 ESP 写入菜单或选择下次启动，也不会重启。** 目前通过的是隔离测试，不是平板启动验收。
+
+单次启动由[独立的控制台试验工具](CONSOLE.md)管理。它有写入 ESP 的操作，准备槽不会自动调用它。
 
 ### 使用哪个包
 
@@ -49,7 +51,7 @@ sudo python3 -I -B kernel/mainline/tablet/stage.py --inspect --boot "$boot" --ru
 bash kernel/mainline/tablet/test-stage.sh /path/to/mipad2-7.4-ml1-lab.zip /path/to/mipad2-72-lpat31.tar.zst
 ```
 
-可用 ARCH_USR 指定独立 Arch SDK 的 usr 目录。测试使用真实内核、模块、压缩 Btrfs 镜像、GRUB 工具和临时文件系统；DMI、服务、USB、挂载信息、loop 操作及原有 initramfs 是模拟数据。GRUB 2.16 可能报告无法探测 tmpfs 的文件系统，此处仍要求环境块读写与比较成功。覆盖错误机型、低电量、符号链接、软件包事务、RTC、Secure Boot、冲突菜单、过期 boot ID、错误 ZIP、读回损坏、USB 中断、重复写入、缺模块及内核与本地收据同时变更。此测试不使用宿主块设备或真实平板。
+可用 ARCH_USR 指定独立 Arch SDK 的 usr 目录。测试使用真实内核、模块、压缩 Btrfs 镜像、GRUB 工具和临时文件系统；DMI、服务、USB、挂载信息、loop 操作及原有 initramfs 是模拟数据。GRUB 2.16 可能报告无法探测 tmpfs 的文件系统，此处仍要求环境块读写与比较成功。覆盖错误机型、低电量、符号链接、软件包事务、RTC、Secure Boot、冲突菜单、过期 boot ID、错误 ZIP、读回损坏、USB 中断、重复写入、缺模块及内核与本地收据同时变更。也检查外部收据、服务覆盖、前台应用、单次选择、重复选择、撤销、部分写入和已消费状态。只在隔离环境的临时副本替换实机基线，经核对原始脚本会拒绝该模拟布局。此测试不使用宿主块设备或真实平板。
 
 ### 在电脑上试跑完整的 ML1 → LPAT31 回退
 
@@ -82,9 +84,9 @@ bash kernel/mainline/arch/test-rollback.sh \
 及 [7.2 实机日志摘要](../arch/pci-aliases.txt)。相机使用实机的 INT33BE、TOSB0001，而非其他兼容 ID。
 
 在虚拟机内额外检查包管理锁、重复或冲突的启动参数及仿冒定时器名字均会被拒绝。
-仅在该 QEMU 测试根内，定时器于激活 105 秒后检查 ML1、DMI、启动参数、挂载、包管理锁及
-已消费的 grubenv 摘要；检查成功才请求正常重启。**同一虚拟机**须自动回到 LPAT31 并由测试 PID 1
+VM 与平板共用 console/ 下的返回检查和菜单生成逻辑。VM 单独替换虚拟化条件、挂载、串口、测试摘要和定时长度，
+激活 105 秒后检查 ML1、DMI、启动参数、挂载、包管理锁、已消费的 grubenv、菜单与回退文件；检查成功才请求正常重启。**同一虚拟机**须自动回到 LPAT31 并由测试 PID 1
 关机。检查输出目录的 result.txt、first.clean.log 和 first.env；不能只看 ML1 的启动标记。
 
-vm/ 下的单元仅供模拟，不能安装到平板。此测试不是实机看门狗，不处理内核硬挂或切根失败；
+vm/ 下的测试代码及生成的单元仅供模拟，不能安装到平板。此测试不是实机看门狗，不处理内核硬挂或切根失败；
 没有验证真实 eMMC、USB 枚举、无线连接、桌面或 LPAT31 用户空间。普通三参数 CI 测试仍使用精简 PID 1。

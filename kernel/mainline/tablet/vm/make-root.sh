@@ -35,15 +35,14 @@ echo 'root:x:0:0:root:/root:/bin/sh' > "$root/etc/passwd"
 echo 'root:x:0:' > "$root/etc/group"
 echo 'LABEL=ML1TRIAL /boot vfat ro,umask=0077 0 0' > "$root/etc/fstab"
 units="$root/etc/systemd/system"
-install -m 0644 "$here"/{guest-proof.service,mipad2-ml1-return.service,mipad2-ml1-return.timer} "$units/"
-install -m 0644 "$here"/mipad2-ml1-return "$root/usr/local/libexec/"
+install -m 0644 "$here"/guest-proof.service "$units/"
 install -m 0644 "$here"/{guest-proof,board-drivers} "$root/"
 install -m 0644 ml1-modules "$root/ml1-modules"
 cp ml1-modules "$1/ml1-modules"
 mkdir "$root/etc/modules-load.d"
 echo atomisp_gmin_platform > "$root/etc/modules-load.d/mipad2-camera.conf"
-mkdir "$root/var/lib/pacman" "$units/mipad2-ml1-return.timer.d"
-printf '[Timer]\nOnActiveSec=\nOnActiveSec=105s\n' > "$units/mipad2-ml1-return.timer.d/test.conf"
+mkdir "$root/var/lib/pacman" "$units/mipad2-ml1-console-return.timer.d"
+printf '[Timer]\nOnActiveSec=\nOnActiveSec=105s\n' > "$units/mipad2-ml1-console-return.timer.d/test.conf"
 # No login, EFI updates or networking in this disposable root.
 for mask in systemd-firstboot.service systemd-logind.service systemd-logind-varlink.socket \
             getty.target systemd-networkd.service systemd-resolved.service systemd-boot-update.service; do

@@ -38,6 +38,11 @@ cat > "$tmp/mock" <<'MOCK'
 #!/bin/bash
 set -eu
 case "$(basename "$0"):$*" in
+  'systemctl:is-system-running') echo running ;;
+  'systemctl:is-active --quiet mipad2-usb-serial.service') ;;
+  'systemctl:show -p ActiveState --value waydroid-container.service') echo inactive ;;
+  'systemctl:show -p LoadState --value mipad2-ml1-console-return.'*) echo not-found ;;
+  'ps:-u user -o comm=') echo systemd; if [[ -e /run/foreground ]]; then echo firefox; fi ;;
   'uname:-r') echo 7.2.15-mipad2-integrated-lpat31 ;;
   'findmnt:-rn -o SOURCE,FSTYPE --mountpoint /') echo '/dev/mmcblk0p2[/@] btrfs' ;;
   'findmnt:-rn -o SOURCE,FSTYPE --mountpoint /boot') echo '/dev/mmcblk0p1 vfat' ;;
@@ -58,7 +63,7 @@ MOCK
 chmod 755 "$tmp/mock"
 # Host root is unmapped in an unprivileged user namespace. Provide root-owned
 # /usr and /usr/lib in the namespace, with read-only SDK binaries and libraries.
-mkdir -p "$tmp/usr/lib/modules"
+mkdir -p "$tmp/usr/lib/modules" "$tmp/usr/local"
 ln -s /sdk/bin "$tmp/usr/bin"
 ln -s bin "$tmp/usr/sbin"
 ln -s lib "$tmp/usr/lib64"
@@ -68,12 +73,12 @@ for file in "$sdk"/lib/*; do
     [[ $name == modules ]] || ln -s "/sdk/lib/$name" "$tmp/usr/lib/$name"
 done
 opts=()
-for name in uname findmnt systemctl losetup btrfs; do
+for name in ps uname findmnt systemctl losetup btrfs; do
     opts+=(--ro-bind "$tmp/mock" "/sdk/bin/$name")
 done
 bwrap --unshare-all --die-with-parent --uid 0 --gid 0 --clearenv \
   --setenv PATH /usr/bin --setenv LC_ALL C --setenv HOME /tmp --setenv RUN_ID "$run" \
-  --ro-bind "$sdk" /sdk --ro-bind "$tmp/usr" /usr --tmpfs /usr/lib/modules --symlink usr/lib /lib \
+  --ro-bind "$sdk" /sdk --ro-bind "$tmp/usr" /usr --tmpfs /usr/local --tmpfs /usr/lib/modules --symlink usr/lib /lib \
   --symlink usr/lib /lib64 --symlink usr/bin /bin --symlink usr/bin /sbin \
   --dev /dev --proc /proc --tmpfs /tmp --tmpfs /run --dir /sys --dir /var --dir /boot \
   --dir /etc --ro-bind "$tmp/mainline" /mainline --ro-bind "$zip" /lab.zip \
@@ -91,7 +96,7 @@ g=/boot/grub
 dmi=/sys/class/dmi/id
 usb=/sys/class/udc/dwc3.0.auto
 power=/sys/class/power_supply
-mkdir -p "$dmi" "$usb" "$power"/{bq25890-charger-0,bq27520-0} /sys/class/rtc/rtc0 \
+mkdir -p /etc/systemd/system /usr/local/libexec "$dmi" "$usb" "$power"/{bq25890-charger-0,bq27520-0} /sys/class/rtc/rtc0 \
          /sys/firmware/efi/efivars /run/lock "$base/$stable" "$g"
 echo 'Xiaomi Inc' > "$dmi/sys_vendor"
 echo Mipad2 > "$dmi/product_name"
@@ -192,6 +197,8 @@ saved=$(published)
 inspect > /tmp/status
 grep -F ML1_FILES_MATCH /tmp/status
 test "$(published)" = "$saved"
+bash /mainline/tablet/test-trial.sh "$boot" "$RUN_ID" "$archive"
+test "$(baseline)" = "$before" && test "$(published)" = "$saved"
 mv "$mods/kernel/fs/autofs/autofs4.ko.zst" /tmp/autofs4.ko.zst
 if inspect > /tmp/status 2>&1; then exit 7; fi
 grep -F 'unexpected or missing file' /tmp/status

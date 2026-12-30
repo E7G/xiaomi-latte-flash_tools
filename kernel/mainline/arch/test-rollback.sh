@@ -56,14 +56,6 @@ else
 fi
 gcc -Os -static -Wall -Wextra -Werror -march=x86-64 "$here/fallback.c" -o stable-root/init
 (cd stable-root; find . -print0 | sort -z | cpio --quiet -o --null -H newc --owner=0:0 | gzip -1) > "$path/$stable/initramfs-serial.img"
-truncate -s "${size}M" btrfs.raw
-"${mkfs[@]}" -f --nodiscard -U "$uuid" -O ^block-group-tree --subvol rw:@ --compress zstd:3 -r fit btrfs.raw > "$out/btrfs.txt"
-for rel in "$ml1" "$stable"; do
-    for f in vmlinuz initramfs-serial.img; do
-        grub-fstest btrfs.raw cmp "/@/var/lib/mipad2-kernel/$rel/$f" "$path/$rel/$f"
-        printf '%s %s\n' "$rel" "$f" >> "$out/grub-btrfs-readback.txt"
-    done
-done
 cat > grub.cfg <<'GRUB'
 insmod serial
 serial --unit=0 --speed=115200
@@ -96,10 +88,22 @@ menuentry 'Stable' --id mipad2-7215-lpat31-once {
 BASE
 python3 "$here/../tools/menu.py" baseline "$uuid" > trial
 if ((systemd_test)); then
-    sed -i '/^    linux /s/$/ systemd.unit=multi-user.target systemd.wants=mipad2-ml1-return.timer systemd.wants=guest-proof.service systemd.show_status=yes systemd.log_color=no systemd.imds=no systemd.journald.forward_to_console=1/' trial
+    echo 'source ($envroot)/grub/custom.cfg' >> grub.cfg
+    python3 -I -B "$vm/render.py"
+    grub-script-check custom.cfg
+    cp custom.cfg "$out/"
+else
+    for entry in trial baseline; do
+        sed -e 's/console=ttyGS0,115200n8 console=tty0/console=ttyS0,115200 systemd.log_target=console/' "$entry" >> grub.cfg
+    done
 fi
-for entry in trial baseline; do
-    sed -e 's/console=ttyGS0,115200n8 console=tty0/console=ttyS0,115200 systemd.log_target=console/' "$entry" >> grub.cfg
+truncate -s "${size}M" btrfs.raw
+"${mkfs[@]}" -f --nodiscard -U "$uuid" -O ^block-group-tree --subvol rw:@ --compress zstd:3 -r fit btrfs.raw > "$out/btrfs.txt"
+for rel in "$ml1" "$stable"; do
+    for f in vmlinuz initramfs-serial.img; do
+        grub-fstest btrfs.raw cmp "/@/var/lib/mipad2-kernel/$rel/$f" "$path/$rel/$f"
+        printf '%s %s\n' "$rel" "$f" >> "$out/grub-btrfs-readback.txt"
+    done
 done
 grub-script-check grub.cfg
 cp grub.cfg "$out/grub-fixture.cfg"
@@ -116,6 +120,10 @@ mmd -i esp.raw ::EFI ::EFI/BOOT
 mcopy -i esp.raw BOOTX64.EFI ::EFI/BOOT/BOOTX64.EFI
 mmd -i esp.raw ::grub
 mcopy -i esp.raw grubenv ::grub/grubenv
+if ((systemd_test)); then
+    mcopy -i esp.raw grub.cfg ::grub/grub.cfg
+    mcopy -i esp.raw custom.cfg ::grub/custom.cfg
+fi
 mcopy -i esp.raw mipad2-ml1-fixture ::
 truncate -s "$((size + 85))M" vm.raw
 sgdisk -o -n 1:2048:+80M -t 1:ef00 -n 2:"165888:+${size}M" -t 2:8300 vm.raw > "$out/gpt-create.txt"

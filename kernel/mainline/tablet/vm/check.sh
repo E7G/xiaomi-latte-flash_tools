@@ -20,8 +20,8 @@ marks=(
     QUAL_ONE_SHOT_CONSUMED=1 'ML1: early ACM unavailable' 'Switching root.'
     'Started Bounded Mi Pad' 'Reached target Multi-User System'
     ML1_CAMERA_PRELOAD=atomisp_gmin_platform ML1_BOARD_DRIVERS_PASS ML1_ALL_37_LIVE
-    ML1_LOCK_REFUSED ML1_BAD_ARGS_REFUSED ML1_SYSTEMD_ROOT_PASS ML1_REQUEST_STABLE_RETURN
-    "mipad2-ml1-return.service: Deactivated successfully."
+    ML1_LOCK_REFUSED ML1_BAD_ARGS_REFUSED ML1_SYSTEMD_ROOT_PASS ML1_CONSOLE_RETURN_VERIFIED
+    "mipad2-ml1-console-return.service: Deactivated successfully."
     "reboot: Restarting system" QUAL_LPAT31_PASS=1
 )
 for mark in "${marks[@]}"; do
