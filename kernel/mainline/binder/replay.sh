@@ -42,6 +42,7 @@ docker run --rm --security-opt=no-new-privileges \
         cd /mainline
         sha256sum --strict --quiet -c binder/systemd.sha256
         runuser -u builder -- python3 -I -B binder/test-verify.py /original.zip
+        runuser -u builder -- bash binder/test-tablet-kit.sh /original.zip
     '
 echo 'ML2 replay: original ZIP and negative controls, no new kernel or guest boot'
 echo 'reused=true' >> "$GITHUB_OUTPUT"

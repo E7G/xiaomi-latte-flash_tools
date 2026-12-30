@@ -5,6 +5,15 @@ LPAT31 有 C Binder 和 binderfs。这里锁定的 Linux 7.4 源码只提供 Rus
 启用上游 Rust Binder、binderfs 和三个默认设备，版本名为 `7.4.0-mipad2-ml2`。
 这是独立实验包，不是无补丁上游支持，也不是可直接刷入平板的升级包。
 
+## 只想准备已有内核，不想编译
+
+普通 Linux 用户运行以下命令，自动下载并核验原包，生成独立的 [ML2 控制台试用工具](TABLET.md)。
+它不连接设备、不安装、不改启动项。需要试用时请先阅读实机限制和撤销步骤。
+
+```bash
+bash kernel/mainline/binder/prepare.sh "$PWD/ml2-review"
+```
+
 ## 最简单的完整复现
 
 从仓库根目录在 x86-64 Linux 执行，使用有 Docker 访问权限的普通用户。
