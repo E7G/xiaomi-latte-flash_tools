@@ -90,6 +90,46 @@ class Overview(unittest.TestCase):
         put(self.pci / "other/device", "0x43ec")
         self.assertIn("唯一", quick.wifi(self.root))
 
+    def test_battery(self):
+        supplies = self.root / "sys/class/power_supply"
+        bus = self.root / "sys/bus/i2c"
+        driver = bus / "drivers/bq27xxx-battery"
+        driver.mkdir(parents=True)
+        self.assertIn("板级枚举", quick.battery(self.root))
+        client = bus / "devices/i2c-TXN27520:01"
+        client.mkdir(parents=True)
+        self.assertIn("不要重复", quick.battery(self.root))
+        gauge = supplies / "bq27520-3"
+        put(gauge / "type", "Battery")
+        (gauge / "device").symlink_to(client)
+        self.assertIn("绑定", quick.battery(self.root))
+        (client / "driver").symlink_to(driver)
+        self.assertIn("快照", quick.battery(self.root))
+        put(gauge / "status", "Full")
+        put(gauge / "capacity", "100")
+        put(gauge / "current_now", "-836000")
+        self.assertIn("状态未知", quick.battery(self.root))
+        online = put(supplies / "bq25890-charger-1/online", "0")
+        report = quick.battery(self.root)
+        for word in ("100%", "-836 mA", "离线", "gauge/README.md"):
+            self.assertIn(word, report)
+        put(online, "1")
+        self.assertIn("在线", quick.battery(self.root))
+        put(gauge / "current_now", "0")
+        self.assertNotIn("gauge/", quick.battery(self.root))
+        put(gauge / "current_now", "-836000")
+        put(gauge / "status", "Discharging")
+        self.assertNotIn("gauge/", quick.battery(self.root))
+        put(gauge / "capacity", "101")
+        self.assertIn("快照", quick.battery(self.root))
+        put(gauge / "capacity", "100")
+        original = quick.read
+        sample = iter(["1", "0"])
+        with patch.object(quick, "read", lambda p: next(sample) if p == online else original(p)):
+            self.assertIn("变化", quick.battery(self.root))
+        put(supplies / "bq27520-4/type", "Battery")
+        self.assertIn("不明确", quick.battery(self.root))
+
     def test_audio_enumeration(self):
         bus = self.root / "sys/bus"
         devices = bus / "acpi/devices"

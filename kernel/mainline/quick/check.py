@@ -129,6 +129,38 @@ def linked(path, target):
         return False
 
 
+def battery(root):
+    supplies = root / "sys/class/power_supply"
+    gauges = [p for p in supplies.glob("bq27520-*") if re.fullmatch(r"bq27520-[0-9]+", p.name)]
+    if not gauges:
+        clients = list((root / "sys/bus/i2c/devices").glob("i2c-TXN27520:*"))
+        if clients:
+            return "发现 TXN27520，但没有 bq27520 电池；检查 I²C 绑定，不要重复创建设备"
+        return "未找到 bq27520 电池，先检查板级枚举；状态补丁不负责创建设备"
+    if len(gauges) != 1 or read(gauges[0] / "type") != "Battery":
+        return "电量计身份不明确，不判断充放电状态"
+    gauge = gauges[0]
+    if not linked(gauge / "device/driver", root / "sys/bus/i2c/drivers/bq27xxx-battery"):
+        return "未确认 bq27xxx 电量计驱动绑定"
+    chargers = [p for p in supplies.glob("bq25890-charger-*")
+                if re.fullmatch(r"bq25890-charger-[0-9]+", p.name)]
+    charger = chargers[0] if len(chargers) == 1 else None
+    online = read(charger / "online") if charger else ""
+    status, capacity = read(gauge / "status"), read(gauge / "capacity")
+    current = read(gauge / "current_now")
+    if (status not in ("Full", "Charging", "Not charging", "Discharging")
+            or not re.fullmatch(r"[0-9]{1,3}", capacity) or int(capacity) > 100
+            or not re.fullmatch(r"-?[0-9]{1,9}", current)):
+        return "未获得完整的电量计快照"
+    if read(gauge / "status") != status or (charger and read(charger / "online") != online):
+        return "采样时供电状态变化，请稍后再查"
+    source = {"0": "外部供电离线", "1": "外部供电在线"}.get(online, "外部供电状态未知")
+    line = f"{capacity}% | {status} | {int(current) / 1000:g} mA | {source}"
+    if status == "Full" and int(current) < 0:
+        line += "；满电标志与负电流并存，请复查，见 gauge/README.md"
+    return line
+
+
 def audio(root):
     # Never assume :00/:01, card0, or that an HDMI card belongs to this codec.
     bus = root / "sys/bus"
@@ -231,6 +263,7 @@ def main(root, machine, release):
     print("Wi-Fi：" + wifi(root))
     for name in ("brcmfmac4356-pcie.bin", NVRAM, HCD):
         print(f"  {name}：{firmware(root, release, name)}")
+    print("电池：" + battery(root))
     print("板载音频：" + audio(root))
     print("  Intel SST：intel/fw_sst_22a8.bin：" + firmware(root, release, "fw_sst_22a8.bin", "intel"))
     print("  ALSA UCM：" + ucm(root))

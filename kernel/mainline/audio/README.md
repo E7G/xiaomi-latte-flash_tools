@@ -53,6 +53,15 @@ BDID 为 9 或 10 时返回 WBUF，其他板型返回 SBUF。两者分别包含 
 均在 I2C2，7 位寻址、400 kHz。这是固件资源顺序，不是实际声道测量。
 匹配逻辑不改写 ACPI、I²C、GPIO、PLL、增益或功放固件。板级既有的 ACPI 覆盖逻辑与硬件行为不属于本次匹配表测试。
 
+## GitHub 构建与复测
+
+手动运行完整内核工作流总是从源码构建。PR 仅在构建配方、音频回归输入和签名测试均未改变时，
+才尝试复用[首次通过的 AUD1 产物](https://github.com/E7G/xiaomi-latte-flash_tools/actions/runs/52716072662)。
+先校验工作流、提交、归档摘要、配方及模块清单，再重新启动两台虚拟机。此时只上传
+`mipad2-7.4-aud1-retest` 测试记录，不是新编译的内核，也不重新执行原包的 UCM 主机测试。
+归档过期或找不到时从源码构建，来源或摘要不符时停止。可用
+`bash kernel/mainline/audio/replay.sh --check` 离线检查本地输入是否与基准一致。
+
 ## 验证边界与本地记录
 
 - `python3 -IB kernel/mainline/audio/test-recipe.py`：固定 MAP1 输入和 AUD1 输出，拒绝七种修改和覆盖。

@@ -24,6 +24,7 @@ on:
       - .github/workflows/mipad2-audio.yml
 permissions:
   contents: read
+  actions: read
 jobs:
   aud1:
     runs-on: ubuntu-24.04
@@ -34,13 +35,26 @@ jobs:
           persist-credentials: false
       - name: Verify AUD1 derivation and negative controls
         run: python3 -IB kernel/mainline/audio/test-recipe.py
+      - name: Locate a verified AUD1 build for unchanged PR inputs
+        id: reference
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash kernel/mainline/audio/replay.sh
       - name: Install host prerequisites
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends busybox-static binutils
+      - name: Boot both original signed guests; do not replay old results
+        if: steps.reference.outputs.reused == 'true'
+        run: |
+          bash kernel/mainline/audio/replay-vm.sh "$RUNNER_TEMP/aud1-original" "$RUNNER_TEMP/aud1-retest"
+          diff -u <(printf 'AUD1_PASS=tablet\nAUD1_PASS=model\n') "$RUNNER_TEMP/aud1-retest/results/result.txt"
       - name: Build stock 7.4 plus AUD1 and exercise signed SST modules in UEFI
+        if: steps.reference.outputs.reused != 'true'
         run: JOBS=4 bash kernel/mainline/audio/container.sh "$RUNNER_TEMP/aud1"
       - name: Check package and selected and rejected machines
+        if: steps.reference.outputs.reused != 'true'
         run: |
           cd "$RUNNER_TEMP/aud1"
           echo '13d490a68974d4d68d890ecc6a1c3a1969efb84f3df8d0789a43cd24c6cd1ca7  artifacts/recipe.sha256' | sha256sum -c -
@@ -51,8 +65,16 @@ jobs:
           diff -u <(printf 'AUD1_PASS=tablet\nAUD1_PASS=model\n') results/result.txt
           if find . -name '*.pem' -print -quit | grep -q .; then exit 1; fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.reference.outputs.reused != 'true'
         with:
           name: mipad2-7.4-aud1-lab
           if-no-files-found: error
           retention-days: 30
           path: ${{ runner.temp }}/aud1/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.reference.outputs.reused == 'true'
+        with:
+          name: mipad2-7.4-aud1-retest
+          if-no-files-found: error
+          retention-days: 30
+          path: ${{ runner.temp }}/aud1-retest/

@@ -3,7 +3,7 @@
 # Rebuild only the external modules. Never boot or install the packages on the host.
 set -euo pipefail
 [[ $EUID != 0 && $(uname -m) == x86_64 ]]
-[[ $# == 1 || ( $# == 2 && ${2:-} == --backlight ) ]]
+[[ $# == 1 || ( $# == 2 && ( ${2:-} == --backlight || ${2:-} == --panel-gauge ) ) ]]
 src=$(dirname "$(realpath -e "$0")")/..
 busybox=$(realpath -e "$(command -v busybox)")
 elf=$(readelf -l "$busybox")
@@ -13,8 +13,11 @@ snapshot=2026/12/26
 mkdir -- "$1"
 out=$(realpath -e "$1")
 extra=()
-if [[ ${2:-} == --backlight ]]; then
+if [[ $# == 2 ]]; then
     extra+=(--mount "type=bind,src=$(realpath -e "$src/../backlight"),dst=/backlight,readonly" -e PANEL=1)
+fi
+if [[ ${2:-} == --panel-gauge ]]; then
+    extra+=(--mount "type=bind,src=$(realpath -e "$src/.."),dst=/mainline,readonly" -e GAUGE=1)
 fi
 docker run --rm --security-opt=no-new-privileges "${extra[@]}" \
     --mount "type=bind,src=$(realpath "$src"),dst=/touch,readonly" \
@@ -25,7 +28,7 @@ docker run --rm --security-opt=no-new-privileges "${extra[@]}" \
         printf "Server = https://archive.archlinux.org/repos/%s/\$repo/os/\$arch\n" "$SNAPSHOT" > /etc/pacman.d/mirrorlist
         pacman-key --init
         pacman-key --populate archlinux
-        pacman -Syu --noconfirm --needed base-devel acpica bc cpio curl libelf libarchive kmod \
+        pacman -Syu --noconfirm --needed base-devel git python acpica bc cpio curl libelf libarchive kmod \
             openssl pahole xxhash zstd qemu-system-x86 qemu-system-x86-firmware edk2-ovmf
         useradd -m builder
         cd /home/builder
@@ -40,6 +43,10 @@ docker run --rm --security-opt=no-new-privileges "${extra[@]}" \
         if [[ ${PANEL:-} == 1 && $rc == 0 ]]; then
             runuser -u builder -- env PATH=/usr/local/bin:/usr/bin bash /backlight/vm/test-vm.sh --arch . panel || rc=$?
             if [[ -d panel ]]; then cp -r panel /result/; fi
+        fi
+        if [[ ${GAUGE:-} == 1 && $rc == 0 ]]; then
+            runuser -u builder -- env PATH=/usr/local/bin:/usr/bin bash /mainline/gauge/vm/arch.sh . gauge || rc=$?
+            if [[ -d gauge ]]; then cp -r gauge /result/; fi
         fi
         pacman -Q | LC_ALL=C sort > /result/sdk-packages.txt
         printf "image=%s\narchive=%s\n" "$SDK" "$SNAPSHOT" > /result/sdk-pins.txt
