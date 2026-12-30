@@ -50,6 +50,13 @@ rc=0
 "$app" config "$headers/.config" > config-report || rc=$?
 [[ $rc == 1 ]]
 grep -F '启动路径缺项：' config-report | grep -F 'CONFIG_MMC_SDHCI_ACPI'
+# Also cover the Arch VM's shortened mount, before starting the expensive guests.
+mkdir -p mainline/quick
+cp "$here"/{mipad2,config.py} mainline/quick/
+rc=0
+bash mainline/quick/mipad2 config "$headers/.config" > source-report || rc=$?
+[[ $rc == 1 ]]
+cmp config-report source-report
 reject install
 reject radio radio-review
 reject radio radio-review --down

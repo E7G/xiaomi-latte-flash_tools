@@ -23,7 +23,8 @@ esac
 if (( EUID == 0 )); then echo '请用普通用户运行，不要加 sudo。' >&2; exit 2; fi
 here=$(dirname "$(realpath -e -- "$0")")
 quick="$here/kernel/mainline/quick"
-if [[ ! -d $quick && $here == */kernel/mainline/quick ]]; then quick=$here; fi
+# The Arch test container mounts kernel/mainline directly at /mainline.
+if [[ ! -d $quick && $here == */mainline/quick ]]; then quick=$here; fi
 case "${1-check}" in
     check) if (( $# <= 1 )); then exec python3 -IB "$quick/check.py"; fi ;;
     config) shift; exec python3 -IB "$quick/config.py" "$@" ;;
