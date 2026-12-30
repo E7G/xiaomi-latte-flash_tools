@@ -48,3 +48,22 @@ bash "$d/test-vm.sh" "$PWD/linux-7.4" "$PWD/vm-kbuild" "$PWD/map-vm"
   三种 DMI 各检查九组模拟 PCI/平台对象，包括错误 PCI 字段、相近机型、Valleyview、
   Broxton、无显示和重复建表。逐位比较每个映射与声明的域列表，只有修正版在正确机型
   的两次建表可跳过 INIT。测试不读写真实 PCI、显示寄存器或电源硬件，不模拟显示输出。
+
+## 完整实验内核 MAP1（独立于 ML1、ML2）
+
+从仓库根目录使用普通用户、Docker、静态 BusyBox、Python 3、binutils、curl 及 GNU 工具：
+
+```sh
+JOBS=4 bash kernel/mainline/display/build.sh "$PWD/map1-result"
+```
+
+此命令从固定摘要的 Arch SDK 构建 `7.4.0-mipad2-map1`，保留 ML2 的 Rust Binder、
+模块签名与版本校验。先验证 ML1/ML2 模板和映射补丁摘要，生成单独的 MAP1 配方；
+修改版显示补丁仅替换原来处理 INIT 的六个文件，保留四个 DSI、背光及接口文件。
+使用隔离的 QEMU 测试 Binder 收发、无 UDC 的切根，以及 Btrfs 上一次 MAP1 后返回 LPAT31。
+[完整构建工作流](../../../.github/workflows/mipad2-display-map.yml)另外核对配方和板级源码清单摘要。
+不同构建会生成各自的签名密钥，不混用内核、模块和证书。
+
+产物目录中 `artifacts/` 是内核与模块，`vm/` 是虚拟机槽和日志，`Module.symvers`
+记录本次符号版本。它们不是平板安装包。**不要用 ML1、ML2 的安装或启动脚本加载 MAP1**。
+即使全套虚拟机测试通过，仍需在具备 USB 恢复通道的实机上单独验证。
