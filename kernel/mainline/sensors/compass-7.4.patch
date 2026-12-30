@@ -1,0 +1,24 @@
+Subject: [PATCH] iio: hid-sensor-attributes: honor the exponent for explicit degrees
+
+The HID magnetometer uses the tilt-compensated magnetic north field
+to derive in_rot_scale. When the field explicitly declares degrees,
+hid_sensor_format_scale() falls back to 1 and skips the exponent.
+A raw heading of 12345 at exponent -2 then looks like 12345 instead
+of 123.45 degrees.
+
+Map explicit degrees to the same base scale as unit zero. This leaves
+the existing unitless mapping and magnetic flux channels unchanged.
+
+---
+diff --git a/drivers/iio/common/hid-sensors/hid-sensor-attributes.c b/drivers/iio/common/hid-sensors/hid-sensor-attributes.c
+--- a/drivers/iio/common/hid-sensors/hid-sensor-attributes.c
++++ b/drivers/iio/common/hid-sensors/hid-sensor-attributes.c
+@@ -39,6 +39,8 @@
+ 	{HID_USAGE_SENSOR_COMPASS_3D, HID_USAGE_SENSOR_UNITS_GAUSS, 1, 0},
+ 
+ 	{HID_USAGE_SENSOR_ORIENT_COMP_MAGN_NORTH, 0, 1, 0},
++	{HID_USAGE_SENSOR_ORIENT_COMP_MAGN_NORTH,
++		HID_USAGE_SENSOR_UNITS_DEGREES, 1, 0},
+ 
+ 	{HID_USAGE_SENSOR_INCLINOMETER_3D, 0, 0, 17453293},
+ 	{HID_USAGE_SENSOR_INCLINOMETER_3D,

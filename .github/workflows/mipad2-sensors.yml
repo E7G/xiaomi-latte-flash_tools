@@ -1,0 +1,45 @@
+name: Mi Pad 2 upstream HID sensors
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [codex/mipad2-7.2-integrated]
+    paths:
+      - kernel/mainline/sensors/**
+      - .github/workflows/mipad2-sensors.yml
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install the VM test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential bc bison flex \
+            libssl-dev libelf-dev xz-utils qemu-system-x86 ovmf busybox-static cpio udev
+      - name: Verify upstream Linux and build stock plus the standalone heading fix
+        working-directory: kernel/mainline/sensors
+        run: |
+          curl -fsSL --retry 3 --max-time 480 -o "$RUNNER_TEMP/linux.tar.xz" \
+            https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.4.tar.xz
+          JOBS=4 bash build-test.sh "$RUNNER_TEMP/linux.tar.xz" "$RUNNER_TEMP/test-images"
+      - name: Exercise UHID, IIO and udev with both images and the published ML2
+        working-directory: kernel/mainline/sensors
+        run: |
+          curl -fsSL --retry 3 --max-time 300 -o "$RUNNER_TEMP/ml2.zip" \
+            https://github.com/E7G/xiaomi-latte-flash_tools/releases/download/mipad2-74-ml2-binder-lab-20261230/mipad2-7.4-ml2-binder-lab.zip
+          bash test-vm.sh "$RUNNER_TEMP/test-images" "$RUNNER_TEMP/ml2.zip" "$RUNNER_TEMP/hid-results"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: mipad2-74-hid-logs
+          retention-days: 30
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/test-images/test.config
+            ${{ runner.temp }}/test-images/SHA256SUMS
+            ${{ runner.temp }}/hid-results/
