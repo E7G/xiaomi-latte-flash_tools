@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Exercise the extracted archive, not the checkout. No root, network or module load.
+set -euo pipefail
+umask 077
+[[ $EUID != 0 && $# == 3 ]]
+here=$(dirname "$(realpath -e "$0")")
+src=$(realpath -e -- "$1")
+headers=$(realpath -e -- "$2")
+out=$(realpath -m -- "$3")
+[[ ! -e $3 && ! -L $3 ]]
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+cd "$work"
+kit=mipad2-mainline-kit
+python3 -IB "$here/kit.py" first
+(umask 022; TZ=UTC PYTHONHASHSEED=42 python3 -B "$here/kit.py" second)
+diff -r first second
+(cd first; sha256sum -c "$kit.tar.gz.sha256")
+if python3 -IB "$here/kit.py" first >/dev/null 2>&1; then exit 1; fi
+tar -xzf "first/$kit.tar.gz"
+base=$PWD/$kit/kernel/mainline
+app=$PWD/$kit/mipad2
+(cd "$kit"
+    sha256sum --strict --quiet -c SHA256SUMS
+    [[ $(wc -l < SHA256SUMS) == 40 && $(find . -type f | wc -l) == 41 ]]
+    [[ ! $(find . ! -type f ! -type d -print -quit) ]]
+    [[ $(find . -type f -perm /111) == ./mipad2 ]]
+    python3 -IB - <<'PY'
+from pathlib import Path
+import re
+for doc in Path(".").rglob("*.md"):
+    for link in re.findall(r"\]\(([^)]+)\)", doc.read_text()):
+        if not link.startswith("https://"):
+            path = (doc.parent / link).resolve()
+            if not path.is_relative_to(Path.cwd()) or not path.is_file():
+                raise SystemExit(f"broken local link: {doc}: {link}")
+PY
+)
+"$app" --help
+reject() {
+    local rc=0
+    "$app" "$@" >refused 2>&1 || rc=$?
+    [[ $rc == 2 ]]
+}
+reject install
+reject check --force
+reject build
+reject patch "$src" review
+reject patch "$src" review unknown
+[[ ! -e review ]]
+# On CI (a non-tablet), both default and explicit commands must refuse the host.
+if [[ $(cat /sys/class/dmi/id/product_name 2>/dev/null || :) != Mipad2 ]]; then
+    if "$app" >default 2>&1; then exit 1; fi
+    if "$app" check >explicit 2>&1; then exit 1; fi
+    cmp default explicit
+    grep -F '未确认是小米平板 2' default
+    "$app" build unused
+    [[ ! -e unused ]]
+fi
+"$app" patch "$src" review exact discharge anf1 bluetooth
+echo "27b26970e296c5c793e70aa71b55234b2f146efa346d0b23e77dcea5d55ca11c  review/mipad2.patch" | sha256sum -c -
+for m in touch backlight; do
+    bash "$base/$m/build.sh" "$PWD/$m" "$headers"
+done
+cp "$here"/test-{check.py,compose.sh,build.sh} "$base/quick/"
+python3 -IB "$base/quick/test-check.py"
+bash "$base/quick/test-build.sh"
+bash "$base/quick/test-compose.sh" "$src"
+(cd "$kit"; sha256sum --strict --quiet -c SHA256SUMS)
+mkdir -- "$out"
+cp first/"$kit".tar.gz{,.sha256} "$out/"
+echo 'PASS: extracted kit, reproducibility, CLI, headers, offline checks and all profiles'

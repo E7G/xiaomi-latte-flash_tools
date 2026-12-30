@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+set -euo pipefail
+usage() {
+    cat <<'HELP'
+普通用户运行，不安装、不加载、不重启：
+  ./mipad2                         在已开机的平板上只读检查（同 check）
+  ./mipad2 build NEW_DIR           只编译检测到缺失且适用的触屏、背光模块
+  ./mipad2 patch LINUX_74 NEW_DIR FEATURE...
+                                   在构建机上生成补丁，不改动输入源码
+FEATURE: bluetooth、anf1、discharge、exact（任选一至四项，先看说明）
+HELP
+}
+case "${1-check}" in
+    help|-h|--help) [[ $# == 1 ]] || exit 2; usage; exit ;;
+esac
+if (( EUID == 0 )); then echo '请用普通用户运行，不要加 sudo。' >&2; exit 2; fi
+here=$(dirname "$(realpath -e -- "$0")")
+quick="$here/kernel/mainline/quick"
+if [[ ! -d $quick && $here == */kernel/mainline/quick ]]; then quick=$here; fi
+case "${1-check}" in
+    check) if (( $# <= 1 )); then exec python3 -IB "$quick/check.py"; fi ;;
+    build) if (( $# == 2 )); then exec bash "$quick/build.sh" "$2"; fi ;;
+    patch) if (( $# >= 4 && $# <= 7 )); then shift; exec bash "$quick/compose.sh" "$@"; fi ;;
+esac
+usage >&2
+exit 2

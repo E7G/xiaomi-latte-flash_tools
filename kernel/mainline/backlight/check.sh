@@ -6,6 +6,7 @@ export LC_ALL=C
 skip() { echo "SKIP: $*" >&2; exit 1; }
 [ "$#" = 0 ] || skip 'no arguments'
 [ "$(uname -m)" = x86_64 ] &&
+[ -r /sys/class/dmi/id/sys_vendor ] && [ -r /sys/class/dmi/id/product_name ] &&
 [ "$(cat /sys/class/dmi/id/sys_vendor)" = 'Xiaomi Inc' ] &&
 [ "$(cat /sys/class/dmi/id/product_name)" = Mipad2 ] || skip 'not a Mi Pad 2'
 awk -F: '

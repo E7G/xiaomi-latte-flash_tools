@@ -17,7 +17,7 @@ sudo sh kernel/mainline/navkeys/navkeys.sh install
 如果旧 7.2 规则已在 7.4 实际改键，安装会因为已有映射而停止；不要叠加或删除旧规则。
 
 TG2 在构建机上另测真实 udev 和 evdev。用自己刚构建的 [TG2](../touchguard/README.md)
-容器输出，普通用户运行 `bash kernel/mainline/navkeys/test-tg2.sh "`HOME/tg2-results/artifacts" "`HOME/tg2-keys"`。
+容器输出，普通用户运行 `bash kernel/mainline/navkeys/test-tg2.sh "$HOME/tg2-results/artifacts" "$HOME/tg2-keys"`。
 依赖与下方虚拟机相同。模拟按键在正确机型上映射，近似机型保留原始事件；不代表实机触摸已通过。
 
 ## 为什么不直接复用旧规则

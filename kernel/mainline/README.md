@@ -7,6 +7,25 @@
 **整机版触屏排查**：如果 ML1、ML2、MAP1 或 AUD1 上已有 `i2c-FTSC1000`，却一直在等依赖，
 先不要加外置模块。见 [TG2 的复现和修复](touchguard/README.md)。这是 7.4 实验分支，不替换 LPAT31。
 
+## 不想克隆仓库？用[主线小工具包](quick/KIT.md)
+
+只下载 `mipad2-mainline-kit.tar.gz` 和同名的 `.sha256` 文件即可。可从本分支成功的
+[触屏与显示工作流](https://github.com/E7G/xiaomi-latte-flash_tools/actions/workflows/mipad2-touch.yml)
+的 `mipad2-mainline-kit` 产物中解出这两个文件。核对来源后，普通用户在 Linux 上运行：
+
+```sh
+sha256sum -c mipad2-mainline-kit.tar.gz.sha256 &&
+tar -xzf mipad2-mainline-kit.tar.gz &&
+cd mipad2-mainline-kit &&
+./mipad2
+```
+
+默认只读。需要时再运行 `./mipad2 build "$HOME/mipad2-modules"`，或在另一台 Linux 上用
+`./mipad2 patch` 生成可撤销的单项或组合补丁。没有安装、刷写或自动重启命令。
+从本仓库重建：`python3 -IB kernel/mainline/quick/kit.py "$HOME/new-kit"`，要求新输出目录。
+使用固定文件清单，归档不含固件、内核镜像、测试捕获或签名密钥。不同压缩库的输出可能不同；
+核对解压后 `SHA256SUMS` 可比较实际内容。
+
 ## 平板已能开机？先用一条命令检查
 
 在平板上进入本分支仓库根目录，用普通用户运行（无需 sudo、联网或重启）：
