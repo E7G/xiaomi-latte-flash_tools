@@ -3,7 +3,21 @@
 **仅准备和虚拟机验证，不是安装器。** 从可信的完整构建产物开始，无需已安装该内核，也不需要平板在线。
 在 x86_64 Linux 的仓库根目录执行。输出必须是新目录，不要在系统启动目录内操作。
 
-## 一条命令（推荐）
+## 已有 GitHub 完整包：一条命令离线验收
+
+下载 [已验证的 ML1 ZIP](https://github.com/E7G/xiaomi-latte-flash_tools/actions/runs/52641390153/artifacts/18195223705)，**不要解压重打包**。在本分支仓库根目录执行，使用普通用户、Python 3.11+、OpenSSL、zstd、kmod（测试环境 34.4，含内建模块别名支持）：
+
+```bash
+python3 -B kernel/mainline/arch/verify-lab.py mipad2-7.4-ml1-lab.zip
+```
+
+默认先核对上述 GitHub 原包的固定 SHA-256，再检查配方、内核、内嵌配置和证书、37 个签名模块、串口镜像与三个虚拟机试验的输入和回退记录。临时目录内运行 depmod 和 modprobe -R，核对 11 个历史 PCI 设备的预期驱动别名。不会加载模块、重新启动 VM、写入系统或访问平板。末行应为 `ML1_OFFLINE_PASS (not installed; no physical boot)`。它复核日志与产物的对应关系，不替代 CI 中实际启动和解包 initramfs 的测试。
+
+Actions 归档有保留期限。使用同配方的新包时，先确认相应的仓库、提交和工作流运行成功，再传入 `--sha256 sha256:...`，值从可信的 GitHub Actions artifact 元数据 `digest` 取得，不能从待验证的文件本身计算并传入。早期不含 arch/ 的压缩包不支持此检查。仅对可信测试包运行 `python3 -B kernel/mainline/arch/test-lab.py 包路径` 可检查 9 个反例；这是开发测试，不验证发布者。
+
+`pci-aliases.txt` 来源为 LPAT31 的设备/子系统 ID 与历史 R90 日志的完整 PCI class（含编程接口）。USB 设备控制器和主机控制器分别应解析为 dwc3_pci 和 xhci_pci。它检查的是驱动候选，不证明驱动绑定、固件加载或实际功能。Arch 镜像生成阶段也做同样检查。
+
+## 从构建目录生成启动镜像
 
 ```bash
 # art 指向 build.sh 最后一行给出的目录，或下载并解压的包内 package.*/artifacts

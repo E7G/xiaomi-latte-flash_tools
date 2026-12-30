@@ -4,6 +4,16 @@
 自动套用 7 组设备补丁和一份精简配置，不用克隆定制 Linux 树或安装 CachyOS。
 这不是“原版内核零补丁支持”，也不代表补丁已进入上游。仅适用于这里锁定的 7.4，不自动追踪新版。
 
+## 直接复核已构建的包（无需编译）
+
+下载 [GitHub 实验包](https://github.com/E7G/xiaomi-latte-flash_tools/actions/runs/52641390153/artifacts/18195223705) 后，在本分支仓库根目录执行：
+
+```bash
+python3 -B kernel/mainline/arch/verify-lab.py mipad2-7.4-ml1-lab.zip
+```
+
+[依赖、新包摘要和验收边界](arch/README.md)。命令只核验产物和已有测试记录，不安装或修改启动项。
+
 ## 一条构建命令
 
 在 x86_64 Linux 或 WSL2 的 Linux 文件系统中，以普通用户在本仓库根目录执行：

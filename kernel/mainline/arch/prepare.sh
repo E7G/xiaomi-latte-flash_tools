@@ -11,7 +11,7 @@ art=$(realpath -e "$1")
 out=$(realpath -m "$2")
 [[ ! -e "$2" && ! -L "$2" && -d $(dirname "$out") ]] || { echo 'Need a new output directory' >&2; exit 2; }
 case "$out/" in /boot/*|/etc/*|/usr/*|/var/lib/mipad2-kernel/*) echo 'Not an installation tool' >&2; exit 2;; esac
-for tool in mkinitcpio lsinitcpio python3 openssl modinfo depmod zstd; do
+for tool in mkinitcpio lsinitcpio python3 openssl modinfo depmod modprobe zstd; do
     command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 2; }
 done
 (cd "$here/.."; sha256sum --quiet -c SHA256SUMS)
@@ -36,6 +36,7 @@ mods="$work/root/lib/modules/$rel"
 python3 -B "$here/../tools/modules.py" "$mods" "$art/module-cert.der" "$rel" > "$work/modules.json"
 cmp "$art/modules.json" "$work/modules.json"
 depmod -b "$work/root" "$rel"
+python3 -B "$here/test-pci.py" "$work/root"
 cp "$image" "$slot/vmlinuz"
 export ML1_HOOK_DIR="$here" MKINITCPIO_INSTALL="$here:/usr/lib/initcpio/install"
 initrd=$slot/initramfs-serial.img
