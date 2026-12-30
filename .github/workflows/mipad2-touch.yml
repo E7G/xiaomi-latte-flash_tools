@@ -5,6 +5,7 @@ on:
     branches: [codex/mipad2-7.2-integrated]
     paths:
       - kernel/mainline/touch/**
+      - kernel/mainline/backlight/**
       - kernel/mainline/display/**
       - kernel/mainline/patches/**
       - kernel/mainline/mipad2_defconfig
@@ -43,10 +44,24 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
           path: ${{ runner.temp }}/touch-results/
+      - name: Test BL02 brightness and native lp855x coexistence on stock 7.4
+        working-directory: kernel/mainline/backlight/vm
+        run: |
+          bash test-vm.sh "$RUNNER_TEMP/kbuild" "$RUNNER_TEMP/panel"
+          cd "$RUNNER_TEMP/panel"
+          echo '0b4e56c3ae0bd7e5fb584fc623ef7c01894308a27c94aa6e244a2b33f36de98a  result.txt' | sha256sum -c -
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: mipad2-74-panel-logs
+          retention-days: 30
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/panel/
       - name: Boot the pinned Arch distribution kernel with its own compressed drivers
         working-directory: kernel/mainline/touch/vm
         run: |
-          bash arch-container.sh "$RUNNER_TEMP/touch-arch"
+          bash arch-container.sh "$RUNNER_TEMP/touch-arch" --backlight
+          cmp "$RUNNER_TEMP/panel/result.txt" "$RUNNER_TEMP/touch-arch/panel/result.txt"
           cmp "$RUNNER_TEMP/touch-results/result.txt" "$RUNNER_TEMP/touch-arch/result.txt"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()

@@ -131,6 +131,8 @@ def inspect(label, script, *args):
     if result.returncode == 2 and info.startswith("CANDIDATE:"):
         if script == "touch/check.sh":
             print("  先看 touch/README.md；只需构建外置模块，不必重编内核。")
+        elif script == "backlight/check.sh":
+            print("  已有 BL02 但未绑定；参见 backlight/README.md，可只编译临时背光模块。")
         elif script == "bluetooth/check.sh":
             print("  先核对 UART 资源和配置；参见 bluetooth/README.md。")
     if result.returncode == 0 and info.startswith("Eligible:"):
@@ -146,6 +148,7 @@ def main(root, machine, release):
         sys.exit("仅检查 7.4、Arch 7.3.11-arch1-2 或 LPAT31。")
     print(f"Mi Pad 2 | {release} | 只读检查，不代表已通过实机验收")
     inspect("触屏", "touch/check.sh")
+    inspect("屏幕背光", "backlight/check.sh")
     if release in ("7.4.0-mipad2-ml1", "7.4.0-mipad2-ml2", "7.4.0-mipad2-map1", "7.3.11-arch1-2"):
         inspect("下边框三键", "navkeys/navkeys.sh", "check")
     else:

@@ -37,6 +37,9 @@ static const u8 hid_desc[30] = {
 	4, 0, 5, 0, 0x08, 0x28, 0x9c, 0x50, 0, 1,
 };
 
+/* A second position avoids evdev filtering unchanged ABS values. */
+static bool alternate;
+module_param(alternate, bool, 0600);
 static int packet;
 
 static int inject(const char *val, const struct kernel_param *kp)
@@ -79,8 +82,8 @@ static int xfer(struct i2c_adapter *a, struct i2c_msg *m, int count)
 			put_unaligned_le16(10, buf);
 			buf[2] = 1;
 			buf[3] = v == 1;
-			put_unaligned_le16(1234, buf + 5);
-			put_unaligned_le16(2345, buf + 7);
+			put_unaligned_le16(alternate ? 1334 : 1234, buf + 5);
+			put_unaligned_le16(alternate ? 2445 : 2345, buf + 7);
 			buf[9] = 1;
 		}
 	} else if (m[0].len == 4 && get_unaligned_le16(buf) == 4 && buf[3] == 1) {

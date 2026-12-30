@@ -12,15 +12,29 @@
 python3 -IB kernel/mainline/quick/check.py
 ```
 
-支持 7.4、Arch 7.3.11-arch1-2 和 LPAT31。按当前内核调用相应的触屏、方向、三键和蓝牙只读检查，
+支持 7.4、Arch 7.3.11-arch1-2 和 LPAT31。按当前内核调用相应的触屏、方向、三键、屏幕背光和蓝牙只读检查，
 并识别板载 Wi-Fi 及固件。只打印建议，不加载模块、安装文件或改启动项。需要 Python 3.11+、
 系统自带的 udev 工具，以及读取压缩固件时所需的 zstd 或 xz。子检查的退出码见各自说明。
 CANDIDATE 仅表示值得进一步检查；固件匹配不证明本次已加载。**这条命令不会替你安装内核**。
+
+**只想补触屏或屏幕背光？** 在已能开机的原版 7.4.0 或 Arch 7.3.11-arch1-2 上，准备匹配当前内核的
+headers、编译工具和 kmod 后，可用一条命令自动挑选并编译需要的外置模块：
+
+```sh
+bash kernel/mainline/quick/build.sh "$PWD/mipad2-modules"
+```
+
+用普通用户运行，输出目录必须是新路径且不含空格或冒号。只有检查为 CANDIDATE 的模块才会构建。
+不会自动加载、安装或改引导；完成后按需逐条试用打印出的命令，撤销见[触屏](touch/README.md)和[背光](backlight/README.md)。
+不要在已有整机补丁的内核上重复叠加。
 
 ## 按缺少的功能选择
 
 **原版 7.4 或 Arch 7.3.11-arch1-2 已能启动，但没有触屏？** 先运行 `sh kernel/mainline/touch/check.sh` 只读检查。
 如果固件隐藏了 FTSC1000，可[只编译一个可卸载的外置模块](touch/README.md)。尚待实机验证。
+
+**已亮屏但没有亮度滑块？** 运行 `sh kernel/mainline/backlight/check.sh`。如果原版内核已枚举 BL02 但没有驱动，
+可[只编译一个临时背光模块](backlight/README.md)，不需要改 ACPI 或重编内核。尚待实机验证。
 
 **Wi-Fi 正常但没有板载蓝牙？** 运行 `sh kernel/mainline/bluetooth/check.sh`。先分辨固件隐藏和驱动未绑定，再看[单文件 ACPI 补丁](bluetooth/README.md)。
 

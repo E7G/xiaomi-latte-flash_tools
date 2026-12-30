@@ -30,6 +30,7 @@ jobs:
         run: |
           python3 -IB kernel/mainline/quick/test-check.py
           python3 -IOB kernel/mainline/quick/test-check.py
+          bash kernel/mainline/quick/test-build.sh
       - name: Reuse only an exact, verified PR kernel if available
         id: replay
         env:

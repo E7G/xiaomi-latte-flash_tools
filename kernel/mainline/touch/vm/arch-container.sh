@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Rebuild only the external modules. Never boot or install the packages on the host.
 set -euo pipefail
-[[ $# == 1 && $EUID != 0 && $(uname -m) == x86_64 ]]
+[[ $EUID != 0 && $(uname -m) == x86_64 ]]
+[[ $# == 1 || ( $# == 2 && ${2:-} == --backlight ) ]]
 src=$(dirname "$(realpath -e "$0")")/..
 busybox=$(realpath -e "$(command -v busybox)")
 elf=$(readelf -l "$busybox")
@@ -11,7 +12,11 @@ image=docker.io/library/archlinux:base-devel-20261122.0.629543@sha256:949ecb1661
 snapshot=2026/12/26
 mkdir -- "$1"
 out=$(realpath -e "$1")
-docker run --rm --security-opt=no-new-privileges \
+extra=()
+if [[ ${2:-} == --backlight ]]; then
+    extra+=(--mount "type=bind,src=$(realpath -e "$src/../backlight"),dst=/backlight,readonly" -e PANEL=1)
+fi
+docker run --rm --security-opt=no-new-privileges "${extra[@]}" \
     --mount "type=bind,src=$(realpath "$src"),dst=/touch,readonly" \
     --mount "type=bind,src=$busybox,dst=/usr/local/bin/busybox,readonly" \
     --mount "type=bind,src=$out,dst=/result" \
@@ -32,6 +37,10 @@ docker run --rm --security-opt=no-new-privileges \
         rc=0
         runuser -u builder -- env PATH=/usr/local/bin:/usr/bin bash /touch/vm/test-vm.sh --arch . vm || rc=$?
         if [[ -d vm ]]; then cp -r vm/. /result/; fi
+        if [[ ${PANEL:-} == 1 && $rc == 0 ]]; then
+            runuser -u builder -- env PATH=/usr/local/bin:/usr/bin bash /backlight/vm/test-vm.sh --arch . panel || rc=$?
+            if [[ -d panel ]]; then cp -r panel /result/; fi
+        fi
         pacman -Q | LC_ALL=C sort > /result/sdk-packages.txt
         printf "image=%s\narchive=%s\n" "$SDK" "$SNAPSHOT" > /result/sdk-pins.txt
         sha256sum /usr/local/bin/busybox > /result/busybox.sha256

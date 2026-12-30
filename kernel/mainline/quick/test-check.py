@@ -71,8 +71,9 @@ class Overview(unittest.TestCase):
                                ("7.4.0-mipad2-map1", [("navkeys", "check")]),
                                ("7.2.15-mipad2-integrated-lpat31", [])):
             calls, log = self.run_report(version)
-            self.assertEqual(calls, [("touch",), *rules, ("bluetooth",)])
+            self.assertEqual(calls, [("touch",), ("backlight",), *rules, ("bluetooth",)])
             self.assertIn("不必重编内核", log)
+            self.assertIn("backlight/README.md", log)
 
     def test_pins(self):
         files = runpy.run_path(str(here.parent / "support.py"))["FILES"]

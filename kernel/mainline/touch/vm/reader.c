@@ -10,7 +10,7 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
-static int frame(int fd, int down)
+static int frame(int fd, int down, int delta)
 {
 	struct pollfd p = { .fd = fd, .events = POLLIN };
 	struct input_event ev;
@@ -36,7 +36,7 @@ static int frame(int fd, int down)
 			if (tip != down)
 				return 1;
 			if (down)
-				return x != 1234 || y != 2345 || tracking < 0;
+				return x != 1234 + delta || y != 2345 + delta || tracking < 0;
 			return tracking != -1;
 		}
 	}
@@ -48,9 +48,13 @@ int main(int argc, char **argv)
 	struct input_id id;
 	char phys[128];
 	unsigned long props = 0;
-	int fd;
+	int fd, delta = 0;
 
-	if (argc != 2 || getppid() != 1 || access("/latte-touch-guest", F_OK))
+	if (argc == 3 && !strcmp(argv[2], "alternate"))
+		delta = 100;
+	else if (argc != 2)
+		return 2;
+	if (getppid() != 1 || access("/latte-touch-guest", F_OK))
 		return 2;
 	/* Some insmod implementations retry a failed finit_module via
 	 * init_module; test exactly one insertion, including its errno.
@@ -67,5 +71,5 @@ int main(int argc, char **argv)
 	    ioctl(fd, EVIOCGPHYS(sizeof(phys)), phys) < 0 || strcmp(phys, "i2c-FTSC1000") ||
 	    ioctl(fd, EVIOCGPROP(sizeof(props)), &props) < 0 || !(props & (1UL << INPUT_PROP_DIRECT)))
 		return 3;
-	return frame(fd, 1) || frame(fd, 0);
+	return frame(fd, 1, delta) || frame(fd, 0, delta);
 }
