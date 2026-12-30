@@ -4,8 +4,8 @@
 set -euo pipefail
 export LC_ALL=C
 umask 077
-[[ $EUID != 0 && ( $# == 4 || $# == 6 ) ]] || {
-    echo 'usage: bash test-vm.sh ML1_ZIP ML2_ZIP LPAT31_TAR_ZST NEW_OUTPUT [MAP1_ZIP ARCH_PKG]' >&2
+[[ $EUID != 0 && ( $# == 4 || $# == 6 || $# == 7 ) ]] || {
+    echo 'usage: bash test-vm.sh ML1_ZIP ML2_ZIP LPAT31_TAR_ZST NEW_OUTPUT [MAP1_ZIP ARCH_PKG [AUD1_BZIMAGE]]' >&2
     exit 2
 }
 here=$(cd -- "$(dirname -- "$0")" && pwd -P)
@@ -19,12 +19,18 @@ cp --reflink=auto -- "$1" "$work/ml1.zip"
 cp --reflink=auto -- "$2" "$work/ml2.zip"
 cp --reflink=auto -- "$3" "$work/lpat31.tar.zst"
 extra=0
-if (( $# == 6 )); then
+if (( $# >= 6 )); then
     extra=1
     cp --reflink=auto -- "$5" "$work/map1.zip"
     cp --reflink=auto -- "$6" "$work/linux.pkg.tar.zst"
 fi
+if (( $# == 7 )); then
+    cp --reflink=auto -- "$7" "$work/aud1"
+fi
 cd "$work"
+if (( $# == 7 )); then
+    echo 'ce4c40968c62b02dff53ea6307e89771230e76b25e3263865f16288a17a183a5  aud1' | sha256sum -c -
+fi
 sha256sum -c - <<'SHA'
 6439dbaae1dbb45adafbd12a2da49e97fe01ccdcf4d13d9abdeb8524c297a64c  ml1.zip
 e7fd4e4c252bceb7881e2d2bd9923ad4683d871cf7600fbc9ca0ca6d8770df0d  ml2.zip
@@ -44,7 +50,6 @@ sha256sum -c - <<'SHA'
 b6dc61cae805acc46396af2bd718bd5cd95eafd48535aad9738ae4c0a3369bca  lpat31
 SHA
 
-mkdir -p root/{dev,proc,sys,run,tmp,bin,usr/bin,etc/udev/rules.d,usr/lib/systemd,usr/lib/udev/{hwdb.d,rules.d}}
 if (( extra )); then
     sha256sum -c - <<'SHA'
 910f8019ad499c1ae246bb2abcfff84d622d75388b6c14713da1d7865b94f1a9  map1.zip
@@ -61,28 +66,7 @@ SHA
 75d7c76638dc0ff48cdecc80fd067def821d35a647a79b2b26ace92c21eba22d  $base/kernel/drivers/hid/hid-multitouch.ko.zst
 SHA
 fi
-install -m755 "$(command -v busybox)" root/bin/busybox
-ln -s ../../bin/busybox root/usr/bin/uname
-# Arch ships udevadm and systemd-udevd as the same executable.
-udev=$(command -v udevadm)
-cmp "$udev" /usr/lib/systemd/systemd-udevd
-install -m755 "$udev" root/bin/udevadm
-ln -s ../../../bin/udevadm root/usr/lib/systemd/systemd-udevd
-env -u LD_LIBRARY_PATH ldd "$udev" > deps
-if grep -F 'not found' deps; then exit 1; fi
-while read -r lib; do
-    install -Dm755 "$lib" "root$lib"
-done < <(awk '$2 == "=>" && $3 ~ /^\// {print $3} $1 ~ /^\// {print $1}' deps)
-test -x root/lib64/ld-linux-x86-64.so.2
-install -m644 /usr/lib/udev/hwdb.d/60-keyboard.hwdb root/usr/lib/udev/hwdb.d/
-systemd-hwdb --root="$PWD/root" --strict update
-rules=root/usr/lib/udev/rules.d
-install -m644 /usr/lib/udev/rules.d/60-evdev.rules "$rules/"
-install -m644 "$here/../../../device_files/61-mipad2-navkeys-72.rules" "$rules/"
-mkdir root/source
-install -m644 "$here"/{61-mipad2-navkeys-74.rules,navkeys.sh} root/source/
-install -m755 "$(command -v systemd-hwdb)" root/usr/bin/systemd-hwdb
-udevadm verify root/source/61-mipad2-navkeys-74.rules
+. "$here/stage-udev.sh"
 install -m755 "$here/guest.sh" root/init
 gcc -std=gnu11 -Wall -Wextra -Werror -static -march=x86-64 -O2 "$here/keys.c" -o root/keys
 sha256sum ml1 ml2 lpat31 "$rules"/* root/source/* root/usr/lib/udev/hwdb.d/* > "$out/tested.sha256"
@@ -147,6 +131,11 @@ boot only74 Mipad2 none
 if (( extra )); then
     boot map1 Mipad2 74
     boot map1 Mipad20 none
+    if (( $# == 7 )); then
+        sha256sum aud1 >> "$out/tested.sha256"
+        boot aud1 Mipad2 74
+        boot aud1 Mipad20 none
+    fi
     for module in uhid hid-multitouch; do
         zstd -dc "$base/kernel/drivers/hid/$module.ko.zst" > "root/$module.ko"
     done

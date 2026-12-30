@@ -36,7 +36,7 @@ rule=61-mipad2-navkeys-74.rules
 target=/etc/udev/rules.d/$rule
 setup() { "$bb" sh /source/navkeys.sh "$1"; }
 case "$mode" in
-    ml[12]-Mipad2|map1-Mipad2|arch-Mipad2)
+    ml[12]-Mipad2|map1-Mipad2|aud1-Mipad2|arch-Mipad2)
         setup check
         test ! -e "$target"
         setup install

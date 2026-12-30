@@ -30,6 +30,11 @@ static const u8 report[] = {
 	0x05, 1, 0x26, 0xff, 0x0f, 0x75, 16, 0x09, 0x30, 0x81, 2,
 	0x09, 0x31, 0x81, 2, 0xc0, 0x05, 0x0d, 0x09, 0x54, 0x25, 10,
 	0x75, 8, 0x81, 2, 0xc0,
+	/* Keyboard application, one modifier byte and one usage */
+	0x05, 1, 0x09, 6, 0xa1, 1, 0x85, 2, 0x05, 7,
+	0x19, 0xe0, 0x29, 0xe7, 0x15, 0, 0x25, 1, 0x75, 1, 0x95, 8,
+	0x81, 2, 0x19, 0, 0x29, 0x65, 0x25, 0x65, 0x75, 8, 0x95, 1,
+	0x81, 0, 0xc0,
 };
 
 static const u8 hid_desc[30] = {
@@ -46,7 +51,7 @@ static int inject(const char *val, const struct kernel_param *kp)
 {
 	int v;
 
-	if (kstrtoint(val, 0, &v) || (v != 1 && v != 2) || irq <= 0)
+	if (kstrtoint(val, 0, &v) || (v < 1 || v > 6) || irq <= 0)
 		return -EINVAL;
 	WRITE_ONCE(packet, v);
 	return generic_handle_irq_safe(irq);
@@ -78,7 +83,12 @@ static int xfer(struct i2c_adapter *a, struct i2c_msg *m, int count)
 	if (m[0].flags & I2C_M_RD) {
 		memset(buf, 0, m[0].len);
 		v = READ_ONCE(packet);
-		if (v && m[0].len == 10) {
+		if (v >= 3 && m[0].len == 10) {
+			put_unaligned_le16(5, buf);
+			buf[2] = 2;
+			buf[3] = v == 3 ? 8 : v == 4 ? 1 : 0;
+			buf[4] = v == 3 ? 0x16 : v == 4 ? 0x29 : v == 5 ? 0x2a : 0;
+		} else if (v && m[0].len == 10) {
 			put_unaligned_le16(10, buf);
 			buf[2] = 1;
 			buf[3] = v == 1;

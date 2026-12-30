@@ -7,8 +7,9 @@ export PATH
 dir=/etc/udev/rules.d
 name=61-mipad2-navkeys-74.rules
 target=$dir/$name
-hash=69e4fc1353b69549baa0006fadf8e906b50338a0f90dd3f3d3f0b8f6fe0f6101
-previous=f65e8277bb420a0da173694eb4f528fd15c3857d3a30f9938b62723fbf7d6774
+hash=57d0a304b5a7cac0b187710a6df19f1ab13a0a8b5cba2cb930214b94222e4660
+previous=69e4fc1353b69549baa0006fadf8e906b50338a0f90dd3f3d3f0b8f6fe0f6101
+legacy=f65e8277bb420a0da173694eb4f528fd15c3857d3a30f9938b62723fbf7d6774
 fail() { echo "$*" >&2; exit 1; }
 ours() {
     [ -f "$1" ] && [ ! -L "$1" ] && [ "$(sha256sum <"$1")" = "$hash  -" ]
@@ -18,10 +19,13 @@ case "$1" in
     check|install) ;;
     remove)
         [ "$(id -u)" = 0 ] || fail 'Use sudo to remove'
-        # Also allow removal of the exact previous ML1/ML2-only rule.
+        # Also allow removal of the two earlier unmodified rules.
         if ! ours "$target"; then
             hash=$previous
-            ours "$target" || fail 'Not our exact rule; nothing removed'
+            if ! ours "$target"; then
+                hash=$legacy
+                ours "$target" || fail 'Not our exact rule; nothing removed'
+            fi
         fi
         rm "$target"
         echo 'Removed; effective at next boot.'
@@ -30,8 +34,8 @@ case "$1" in
 esac
 
 case "$(uname -r)" in
-    7.4.0-mipad2-ml[12]|7.4.0-mipad2-map1|7.3.11-arch1-2) ;;
-    *) fail 'Expected ML1/ML2/MAP1 or Arch 7.3.11-arch1-2' ;;
+    7.4.0|7.4.0-mipad2-ml[12]|7.4.0-mipad2-aud1|7.4.0-mipad2-map1|7.3.11-arch1-2) ;;
+    *) fail 'Expected 7.4.0, ML1/ML2/MAP1/AUD1 or Arch 7.3.11-arch1-2' ;;
 esac
 dmi=/sys/class/dmi/id
 [ "$(cat "$dmi/sys_vendor")" = 'Xiaomi Inc' ] &&

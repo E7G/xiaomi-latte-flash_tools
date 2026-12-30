@@ -5,7 +5,7 @@
 ACTION!="remove", SUBSYSTEM=="input", KERNEL=="event[0-9]*", \
   ATTRS{name}=="hid-over-i2c 2808:509C Keyboard", ATTRS{phys}=="i2c-FTSC1000", \
   ATTR{[dmi/id]sys_vendor}=="Xiaomi Inc", ATTR{[dmi/id]product_name}=="Mipad2", \
-  PROGRAM=="/usr/bin/uname -r", RESULT=="7.4.0-mipad2-ml[12]|7.4.0-mipad2-map1|7.3.11-arch1-2", GOTO="mipad2_keys_74_apply"
+  PROGRAM=="/usr/bin/uname -r", RESULT=="7.4.0|7.4.0-mipad2-ml[12]|7.4.0-mipad2-aud1|7.4.0-mipad2-map1|7.3.11-arch1-2", GOTO="mipad2_keys_74_apply"
 GOTO="mipad2_keys_74_end"
 LABEL="mipad2_keys_74_apply"
 IMPORT{builtin}="hwdb 'evdev:name:FTSC1000:00 2808:509C Keyboard:$attr{[dmi/id]modalias}'", \

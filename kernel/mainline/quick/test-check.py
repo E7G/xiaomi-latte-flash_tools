@@ -67,7 +67,10 @@ class Overview(unittest.TestCase):
             self.run_report("7.4.0")
 
     def test_commands(self):
-        for version, rules in (("7.4.0", [("sensors", "check")]), ("7.3.11-arch1-2", [("navkeys", "check")]),
+        for version, rules in (("7.4.0", [("navkeys", "check"), ("sensors", "check")]),
+                               ("7.4.0-test", [("sensors", "check")]),
+                               ("7.4.0-mipad2-aud1", [("navkeys", "check")]),
+                               ("7.3.11-arch1-2", [("navkeys", "check")]),
                                ("7.4.0-mipad2-map1", [("navkeys", "check")]),
                                ("7.2.15-mipad2-integrated-lpat31", [])):
             calls, log = self.run_report(version)
