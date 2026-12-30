@@ -7,7 +7,8 @@ export PATH
 dir=/etc/udev/rules.d
 name=61-mipad2-navkeys-74.rules
 target=$dir/$name
-hash=57d0a304b5a7cac0b187710a6df19f1ab13a0a8b5cba2cb930214b94222e4660
+hash=f51cbf5ca8a4b9481195fdb2c2de961d910caf9eb7560ddb58b804eae7a753f1
+aud1=57d0a304b5a7cac0b187710a6df19f1ab13a0a8b5cba2cb930214b94222e4660
 previous=69e4fc1353b69549baa0006fadf8e906b50338a0f90dd3f3d3f0b8f6fe0f6101
 legacy=f65e8277bb420a0da173694eb4f528fd15c3857d3a30f9938b62723fbf7d6774
 fail() { echo "$*" >&2; exit 1; }
@@ -19,23 +20,21 @@ case "$1" in
     check|install) ;;
     remove)
         [ "$(id -u)" = 0 ] || fail 'Use sudo to remove'
-        # Also allow removal of the two earlier unmodified rules.
-        if ! ours "$target"; then
-            hash=$previous
-            if ! ours "$target"; then
-                hash=$legacy
-                ours "$target" || fail 'Not our exact rule; nothing removed'
+        # Only remove a byte-for-byte match to a published local rule.
+        for hash in "$hash" "$aud1" "$previous" "$legacy"; do
+            if ours "$target"; then
+                rm "$target"
+                echo 'Removed; effective at next boot.'
+                exit 0
             fi
-        fi
-        rm "$target"
-        echo 'Removed; effective at next boot.'
-        exit 0 ;;
+        done
+        fail 'Not our exact rule; nothing removed' ;;
     *) fail 'Usage: sh navkeys.sh check|install|remove' ;;
 esac
 
 case "$(uname -r)" in
-    7.4.0|7.4.0-mipad2-ml[12]|7.4.0-mipad2-aud1|7.4.0-mipad2-map1|7.3.11-arch1-2) ;;
-    *) fail 'Expected 7.4.0, ML1/ML2/MAP1/AUD1 or Arch 7.3.11-arch1-2' ;;
+    7.4.0|7.4.0-mipad2-ml[12]|7.4.0-mipad2-aud1|7.4.0-mipad2-tg2|7.4.0-mipad2-map1|7.3.11-arch1-2) ;;
+    *) fail 'Expected 7.4.0, ML1/ML2/MAP1/AUD1/TG2 or Arch 7.3.11-arch1-2' ;;
 esac
 dmi=/sys/class/dmi/id
 [ "$(cat "$dmi/sys_vendor")" = 'Xiaomi Inc' ] &&

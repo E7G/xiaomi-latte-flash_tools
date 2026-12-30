@@ -4,12 +4,15 @@ on:
   pull_request:
     branches: [codex/mipad2-7.2-integrated]
     paths:
+      - kernel/mainline/navkeys/**
+      - device_files/61-mipad2-navkeys-72.rules
       - kernel/mainline/touchguard/*.sh
       - kernel/mainline/touchguard/*.py
       - kernel/mainline/touchguard/*.patch
       - .github/workflows/mipad2-touchguard.yml
 permissions:
   contents: read
+  actions: read
 jobs:
   tg2:
     runs-on: ubuntu-24.04
@@ -20,13 +23,21 @@ jobs:
           persist-credentials: false
       - name: Verify TG2 derivation and negative controls
         run: python3 -IB kernel/mainline/touchguard/test-recipe.py
+      - name: Find a verified TG2 package for unchanged PR inputs
+        id: reference
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash kernel/mainline/touchguard/replay.sh
       - name: Install host prerequisites
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends busybox-static binutils
       - name: Build stock 7.4 plus TG2 and exercise signed SST modules in UEFI
+        if: steps.reference.outputs.reused != 'true'
         run: JOBS=4 bash kernel/mainline/touchguard/build.sh container "$RUNNER_TEMP/tg2"
       - name: Check package and selected and rejected machines
+        if: steps.reference.outputs.reused != 'true'
         run: |
           cd "$RUNNER_TEMP/tg2"
           echo '707259fbe41d87a15f4da2b84e42c1d09365508d2a963775bb78472c518386e6  artifacts/recipe.sha256' | sha256sum -c -
@@ -37,8 +48,27 @@ jobs:
           diff -u <(printf 'TG2_PASS=tablet\nTG2_PASS=model\n') results/result.txt
           if find . -name '*.pem' -print -quit | grep -q .; then exit 1; fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.reference.outputs.reused != 'true'
         with:
           name: mipad2-7.4-tg2-lab
           if-no-files-found: error
           retention-days: 30
           path: ${{ runner.temp }}/tg2/
+      - name: Exercise the actual TG2 kernel with udev, and repeat signed boot for reused packages
+        env:
+          REUSED: ${{ steps.reference.outputs.reused }}
+        run: |
+          mode=fresh
+          input="$RUNNER_TEMP/tg2"
+          if [[ $REUSED == true ]]; then
+            mode=reused
+            input="$RUNNER_TEMP/tg2-original"
+          fi
+          bash kernel/mainline/touchguard/replay-vm.sh "$mode" "$input" "$RUNNER_TEMP/tg2-retest"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: mipad2-7.4-tg2-retest
+          if-no-files-found: warn
+          retention-days: 30
+          path: ${{ runner.temp }}/tg2-retest/

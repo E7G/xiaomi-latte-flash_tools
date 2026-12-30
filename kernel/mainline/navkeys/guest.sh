@@ -36,7 +36,7 @@ rule=61-mipad2-navkeys-74.rules
 target=/etc/udev/rules.d/$rule
 setup() { "$bb" sh /source/navkeys.sh "$1"; }
 case "$mode" in
-    ml[12]-Mipad2|map1-Mipad2|aud1-Mipad2|arch-Mipad2)
+    ml[12]-Mipad2|map1-Mipad2|aud1-Mipad2|tg2-Mipad2|arch-Mipad2)
         setup check
         test ! -e "$target"
         setup install
@@ -59,9 +59,13 @@ case "$mode" in
         # Test coexistence even if someone copied the rule manually.
         $bb cp "/source/$rule" "$target" ;;
 esac
-SYSTEMD_LOG_LEVEL=debug /usr/lib/systemd/systemd-udevd --daemon >/tmp/daemon 2>&1
-/bin/udevadm trigger --action=add --settle "$dev"
+# A negative control must prove udev processed the event, not just lack a map.
+echo 'ACTION=="add", SUBSYSTEM=="input", KERNEL=="event[0-9]*", ENV{LATTE_GUEST_EVENT}="1"' > /etc/udev/rules.d/99-latte-guest.rules
+SYSTEMD_LOG_LEVEL=debug "$bb" timeout 15 /usr/lib/systemd/systemd-udevd --daemon >/tmp/daemon 2>&1
+/bin/udevadm control --timeout=10 --ping
+"$bb" timeout 20 /bin/udevadm trigger --action=add --settle "$dev"
 /bin/udevadm info --query=property "$dev" >/tmp/props
+$bb grep -Fxq LATTE_GUEST_EVENT=1 /tmp/props
 $bb grep -E '^(KEYBOARD_KEY_|MIPAD2_NAVKEYS_)' /tmp/props || :
 $bb touch /go
 wait "$pid"

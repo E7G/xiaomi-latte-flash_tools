@@ -1,6 +1,6 @@
 # Mi Pad 2 下边框三键：菜单、主页、返回
 
-仅用于原版 `7.4.0`、Arch `7.3.11-arch1-2` 和 ML1、ML2、MAP1、AUD1 的软件枚举键盘。已正常映射时无需安装。
+仅用于原版 `7.4.0`、Arch `7.3.11-arch1-2` 和 ML1、ML2、MAP1、AUD1、TG2 的软件枚举键盘。已正常映射时无需安装。
 原版内核可在[触屏试用](../touch/README.md)成功、有该键盘节点时使用，不需因此重编内核。
 这里的规则不会让触屏驱动开机自动加载；下次出现对应键盘时才会应用。
 **不适用于只有原版内核、尚未枚举 FTSC1000 的机器。** 不是用于单次控制台验收的必需步骤；
@@ -13,8 +13,12 @@ sudo sh kernel/mainline/navkeys/navkeys.sh install
 
 第一条只读；安装会先复核机型、版本、输入设备名和物理路径、systemd 键表、旧服务以及已有映射。
 仅新增 `/etc/udev/rules.d/61-mipad2-navkeys-74.rules`，不抓取键盘、不启用守护进程、不触发设备、不重启。
-重启后，等触屏键盘再次出现时生效（外置触屏模块仍需手工加载）。撤销：`sudo sh kernel/mainline/navkeys/navkeys.sh remove`，仅删除与本版或前两版规则散列一致的文件。更新前先撤销旧版，安装不会覆盖已有文件。
+重启后，等触屏键盘再次出现时生效（外置触屏模块仍需手工加载）。撤销：`sudo sh kernel/mainline/navkeys/navkeys.sh remove`，仅删除与本版或前三版规则散列一致的文件。更新前先撤销旧版，安装不会覆盖已有文件。
 如果旧 7.2 规则已在 7.4 实际改键，安装会因为已有映射而停止；不要叠加或删除旧规则。
+
+TG2 在构建机上另测真实 udev 和 evdev。用自己刚构建的 [TG2](../touchguard/README.md)
+容器输出，普通用户运行 `bash kernel/mainline/navkeys/test-tg2.sh "`HOME/tg2-results/artifacts" "`HOME/tg2-keys"`。
+依赖与下方虚拟机相同。模拟按键在正确机型上映射，近似机型保留原始事件；不代表实机触摸已通过。
 
 ## 为什么不直接复用旧规则
 

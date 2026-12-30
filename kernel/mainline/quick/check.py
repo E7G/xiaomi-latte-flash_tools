@@ -285,7 +285,7 @@ def main(root, machine, release):
         inspect("触屏", "touch/check.sh")
     inspect("屏幕背光", "backlight/check.sh")
     if release in ("7.4.0", "7.4.0-mipad2-ml1", "7.4.0-mipad2-ml2", "7.4.0-mipad2-map1",
-                   "7.4.0-mipad2-aud1", "7.3.11-arch1-2"):
+                   "7.4.0-mipad2-aud1", "7.4.0-mipad2-tg2", "7.3.11-arch1-2"):
         inspect("下边框三键", "navkeys/navkeys.sh", "check")
     else:
         print("下边框三键：当前版本不适用此规则")

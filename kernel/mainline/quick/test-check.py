@@ -70,6 +70,7 @@ class Overview(unittest.TestCase):
         for version, rules in (("7.4.0", [("navkeys", "check"), ("sensors", "check")]),
                                ("7.4.0-test", [("sensors", "check")]),
                                ("7.4.0-mipad2-aud1", [("navkeys", "check")]),
+                               ("7.4.0-mipad2-tg2", [("navkeys", "check")]),
                                ("7.3.11-arch1-2", [("navkeys", "check")]),
                                ("7.4.0-mipad2-map1", [("navkeys", "check")]),
                                ("7.2.15-mipad2-integrated-lpat31", [])):

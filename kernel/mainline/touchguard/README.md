@@ -50,3 +50,11 @@ bash kernel/mainline/touchguard/vm/test.sh "$HOME/tg2-pair" "$HOME/tg2-vm"
 
 对照和修复共 8 次启动，归一化事件 `result.txt` 的 SHA-256 应为
 `c07acabc2a7e2ce03ea1524d564b0b92841ef3d53e27b51288bcb0cb92bed37e`。
+
+## 复用已验证的签名包
+
+[原始 TG2 构建](https://github.com/E7G/xiaomi-latte-flash_tools/actions/runs/52737120210)
+与本地构建使用相同的配方、补丁摘要；独立签名密钥及 pahole 环境不同，镜像不作逐字节相同的承诺。
+仅 PR 且构建输入未变时，CI 校验原工作流、提交、运行次数和包摘要后才使用原包，
+重新运行签名启动与[三键测试](../navkeys/README.md)，不复用日志。原包过期或手动触发时重新编译。
+三键只验证 udev 映射，本配方不包含后续针对上游源码的 [exact](../quick/README.md) 可选补丁。
