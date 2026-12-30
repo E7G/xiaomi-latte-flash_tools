@@ -23,10 +23,12 @@ stage_arch() {
     local dst=root/lib/modules/$version f
     mkdir -p "$dst" root/lib64
     cp "$base"/modules.builtin* "$base/modules.order" "$dst/"
-    for f in hid-multitouch i2c-hid/i2c-hid i2c-hid/i2c-hid-of; do
-        cp "$base/kernel/drivers/hid/$f.ko.zst" "$dst/"
-    done
-    depmod -b "$work/root" "$version"
+    if [[ ${1:-hid} == hid ]]; then
+        for f in hid-multitouch i2c-hid/i2c-hid i2c-hid/i2c-hid-of; do
+            cp "$base/kernel/drivers/hid/$f.ko.zst" "$dst/"
+        done
+        depmod -b "$work/root" "$version"
+    fi
 
     # BusyBox ash can prefer built-in applets even when kmod is on PATH.
     # Use the same shell and compressed-module reader as an Arch installation.

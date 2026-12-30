@@ -47,6 +47,13 @@ bash kernel/mainline/quick/compose.sh "$src" "$review" bluetooth anf1
 
 ## 验证范围
 
+- [工具包说明](KIT.md)中的 `config` 只做离线检查。`bash kernel/mainline/quick/vm/test-arch.sh PKG_DIR NEW_DIR`
+  使用和触屏试验相同的 Arch 内核及 headers 包、静态 BusyBox、kmod、mkinitcpio、OVMF 与 QEMU；
+  可在固定容器中随 `bash kernel/mainline/touch/vm/arch-container.sh NEW_DIR --panel-gauge` 一起复现。
+  两次无盘 UEFI 启动：由 80860F14 别名加载 sdhci-acpi，再由 mmc:block 加载 mmc_block。
+  只移除 rpmb-core 的对照由检查器提前拒绝，来宾亦因缺 rpmb_dev_register 而失败。
+  未连接 eMMC 硬件，不代表已读写真实介质。
+
 - `bash kernel/mainline/quick/test-compose.sh "$src"`：31 种非空组合、参数反序、重复参数、未知参数、
   异常输出目录和更改过的源码。全选补丁 SHA-256：
   `623b3ada2ff9805a7e387b25c2fa07996d45ea19eb451b6419f2515fc4531ff6`。

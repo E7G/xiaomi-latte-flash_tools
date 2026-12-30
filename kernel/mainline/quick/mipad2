@@ -5,6 +5,8 @@ usage() {
     cat <<'HELP'
 普通用户运行，不安装、不加载、不重启：
   ./mipad2                         在已开机的平板上只读检查（同 check）
+  ./mipad2 config CONFIG [KERNEL_RELEASE INITRAMFS]
+                                   离线检查 eMMC、Btrfs 和常用驱动配置
   ./mipad2 build NEW_DIR           只编译检测到缺失且适用的触屏、背光模块
   ./mipad2 radio NEW_DIR --local FIX_FILE
                                    从本地目录核验并提取两份无线配套文件
@@ -24,6 +26,7 @@ quick="$here/kernel/mainline/quick"
 if [[ ! -d $quick && $here == */kernel/mainline/quick ]]; then quick=$here; fi
 case "${1-check}" in
     check) if (( $# <= 1 )); then exec python3 -IB "$quick/check.py"; fi ;;
+    config) shift; exec python3 -IB "$quick/config.py" "$@" ;;
     build) if (( $# == 2 )); then exec bash "$quick/build.sh" "$2"; fi ;;
     radio) shift; exec python3 -IB "$quick/radio.py" "$@" ;;
     patch) if (( $# >= 4 && $# <= 8 )); then shift; exec bash "$quick/compose.sh" "$@"; fi ;;

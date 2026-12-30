@@ -23,7 +23,7 @@ base=$PWD/$kit/kernel/mainline
 app=$PWD/$kit/mipad2
 (cd "$kit"
     sha256sum --strict --quiet -c SHA256SUMS
-    [[ $(wc -l < SHA256SUMS) == 42 && $(find . -type f | wc -l) == 43 ]]
+    [[ $(wc -l < SHA256SUMS) == 43 && $(find . -type f | wc -l) == 44 ]]
     [[ ! $(find . ! -type f ! -type d -print -quit) ]]
     [[ $(find . -type f -perm /111) == ./mipad2 ]]
     python3 -IB - <<'PY'
@@ -43,6 +43,13 @@ reject() {
     "$app" "$@" >refused 2>&1 || rc=$?
     [[ $rc == 2 ]]
 }
+reject config
+reject config missing
+reject config "$headers/.config" wrong
+rc=0
+"$app" config "$headers/.config" > config-report || rc=$?
+[[ $rc == 1 ]]
+grep -F '启动路径缺项：' config-report | grep -F 'CONFIG_MMC_SDHCI_ACPI'
 reject install
 reject radio radio-review
 reject radio radio-review --down
@@ -68,8 +75,9 @@ echo "623b3ada2ff9805a7e387b25c2fa07996d45ea19eb451b6419f2515fc4531ff6  review/m
 for m in touch backlight; do
     bash "$base/$m/build.sh" "$PWD/$m" "$headers"
 done
-cp "$here"/test-{check.py,radio.py,compose.sh,build.sh} "$base/quick/"
+cp "$here"/test-{check.py,config.py,radio.py,compose.sh,build.sh} "$base/quick/"
 python3 -IB "$base/quick/test-check.py"
+python3 -IB "$base/quick/test-config.py"
 python3 -IB "$base/quick/test-radio.py"
 bash "$base/quick/test-build.sh"
 bash "$base/quick/test-compose.sh" "$src"

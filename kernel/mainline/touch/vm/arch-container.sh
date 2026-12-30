@@ -29,7 +29,7 @@ docker run --rm --security-opt=no-new-privileges "${extra[@]}" \
         pacman-key --init
         pacman-key --populate archlinux
         pacman -Syu --noconfirm --needed base-devel git python acpica bc cpio curl libelf libarchive kmod \
-            openssl pahole xxhash zstd qemu-system-x86 qemu-system-x86-firmware edk2-ovmf
+            openssl pahole xxhash zstd mkinitcpio qemu-system-x86 qemu-system-x86-firmware edk2-ovmf
         useradd -m builder
         cd /home/builder
         for name in linux linux-headers; do
@@ -47,6 +47,10 @@ docker run --rm --security-opt=no-new-privileges "${extra[@]}" \
         if [[ ${GAUGE:-} == 1 && $rc == 0 ]]; then
             runuser -u builder -- env PATH=/usr/local/bin:/usr/bin bash /mainline/gauge/vm/arch.sh . gauge || rc=$?
             if [[ -d gauge ]]; then cp -r gauge /result/; fi
+        fi
+        if [[ ${GAUGE:-} == 1 && $rc == 0 ]]; then
+            runuser -u builder -- env PATH=/usr/local/bin:/usr/bin bash /mainline/quick/vm/test-arch.sh . storage || rc=$?
+            if [[ -d storage ]]; then cp -r storage /result/; fi
         fi
         pacman -Q | LC_ALL=C sort > /result/sdk-packages.txt
         printf "image=%s\narchive=%s\n" "$SDK" "$SNAPSHOT" > /result/sdk-pins.txt

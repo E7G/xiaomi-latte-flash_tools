@@ -9,9 +9,11 @@
 
 ## 不想克隆仓库？用[主线小工具包](quick/KIT.md)
 
-只下载 `mipad2-mainline-kit.tar.gz` 和同名的 `.sha256` 文件即可。可从本分支成功的
+[v2 固定下载](https://github.com/E7G/xiaomi-latte-flash_tools/releases/tag/mipad2-mainline-kit-v2-20261230)
+提供 `mipad2-mainline-kit.tar.gz` 与同名 `.sha256`，支持只读检查、模块编译、无线文件准备及选配补丁。
+**本分支新增的 `config` 启动检查和电池净流向提示不在 v2 中**。可从包含这些改动且成功的
 [触屏与显示工作流](https://github.com/E7G/xiaomi-latte-flash_tools/actions/workflows/mipad2-touch.yml)
-的 `mipad2-mainline-kit` 产物中解出这两个文件。核对来源后，普通用户在 Linux 上运行：
+的 `mipad2-mainline-kit` 产物中解出两个文件，或从源码重建。核对来源后，普通用户在 Linux 上运行：
 
 ```sh
 sha256sum -c mipad2-mainline-kit.tar.gz.sha256 &&
@@ -25,6 +27,10 @@ cd mipad2-mainline-kit &&
 从本仓库重建：`python3 -IB kernel/mainline/quick/kit.py "$HOME/new-kit"`，要求新输出目录。
 使用固定文件清单，归档不含固件、内核镜像、测试捕获或签名密钥。不同压缩库的输出可能不同；
 核对解压后 `SHA256SUMS` 可比较实际内容。
+
+**准备换内核？** 先用 `bash kernel/mainline/quick/mipad2 config /path/to/build/.config`
+[检查目标配置及 initramfs](quick/KIT.md)，不需要重启平板。缺 eMMC 驱动时，应先解决存储依赖，
+不用急着补触屏或无线功能。
 
 ## 平板已能开机？先用一条命令检查
 

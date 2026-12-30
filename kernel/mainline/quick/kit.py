@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 NAME = "mipad2-mainline-kit"
 PREFIX = "kernel/mainline/"
 FILES = (
-    "quick/check.py", "quick/radio.py", "quick/build.sh", "quick/compose.sh", "quick/exact.sha256",
+    "quick/config.py", "quick/check.py", "quick/radio.py", "quick/build.sh", "quick/compose.sh", "quick/exact.sha256",
     "support.py", "navkeys/navkeys.sh", "navkeys/61-mipad2-navkeys-74.rules",
     "sensors/accel.sh", "sensors/78-mipad2-accel.rules", "sensors/compass-7.4.patch",
     "bluetooth/check.sh", "bluetooth/bcm2e9c.patch",

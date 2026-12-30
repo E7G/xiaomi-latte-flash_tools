@@ -14,6 +14,27 @@
 `PRESENT` / `BOUND` 表示已发现设备或绑定驱动；`SKIP` 表示不适用或信息不足；
 `CANDIDATE` 仅表示值得尝试，**不是自动安装建议**。检查报告中的路径相对于 `kernel/mainline/`。
 
+### 换内核前：检查 eMMC 启动路径
+
+可在构建机离线运行。使用**目标内核完整的 .config**（不是 defconfig）。若只是检查当前系统，可用
+`./mipad2 config /proc/config.gz`。以下针对平板使用 UEFI、initramfs、内置 eMMC 和 Btrfs 根分区的情况：
+
+```bash
+./mipad2 config /path/to/build/.config
+# 若提示需要模块，继续检查目标 initramfs。示例版本要换成实际 kernelrelease：
+./mipad2 config /path/to/build/.config 7.3.11-arch1-2 /path/to/initramfs-linux.img
+```
+
+第二条需 Arch 的 `lsinitcpio`（验证版本 42.2）。不要用正在运行的 `uname -r` 代替新内核版本。
+`CONFIG_MMC_SDHCI_ACPI` 对应本机 80860F14 控制器。Arch 7.3.11-arch1-2 的 `mmc_block`
+还依赖 `rpmb-core`，只检查 `sdhci` 不够。若漏项，先在构建环境用目标发行版工具补齐模块及依赖后重查，
+保留现有可启动项。不要把虚拟机使用的精简镜像安装到平板上。
+
+退出码 1 表示启动配置缺项、还需核对镜像或必需模块路径不唯一；2 表示输入或工具错误。
+0 仅表示此范围内未发现缺项，**不保证能启动**。只列主归档路径，不查模块内容、依赖闭包、签名、
+固件、根分区参数或用户空间。驱动功能提示不影响退出码，有些功能需要额外板级支持而非仅改配置。
+例如原版 7.4 没有项目的 RT5659 机器驱动，仅开启编解码器无法补齐。
+
 ### 2. 缺触屏或屏幕背光？通常不用重编整颗内核
 
 在原版 7.4.0 或 Arch 7.3.11-arch1-2 上，先准备与正在运行的内核完全匹配的 headers、编译工具和 kmod。
