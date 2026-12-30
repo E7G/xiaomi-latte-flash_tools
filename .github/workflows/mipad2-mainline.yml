@@ -26,6 +26,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential bc bison flex \
             libssl-dev libelf-dev zstd clang llvm lld libclang-rt-dev xz-utils kmod \
             qemu-system-x86 ovmf busybox-static btrfs-progs cpio grub-common
+      - name: Check read-only device guidance and firmware priorities
+        run: |
+          python3 -IB kernel/mainline/quick/test-check.py
+          python3 -IOB kernel/mainline/quick/test-check.py
       - name: Reuse only an exact, verified PR kernel if available
         id: replay
         env:
