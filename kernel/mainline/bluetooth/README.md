@@ -19,6 +19,8 @@ modalias、驱动和 HCI 的实际父节点，不接受外置 USB 适配器替�
 
 ## 仅针对未打补丁的 Linux 7.4
 
+也要修复电池？用[选配脚本](../quick/README.md)生成一份补丁，避免两处改动互相覆盖。
+
 [独立补丁](bcm2e9c.patch)仅改 `drivers/acpi/x86/utils.c`。不要叠加到 LPAT31、ML1、ML2、MAP1
 或其它已含该路径特例的树。确认 ACPI 原表有指向 URT1 的 UARTSerialBus 资源及相应 GPIO，
 且系统启用了 ACPI、DMI、8250_DW、SERIAL_DEV_BUS、SERIAL_DEV_CTRL_TTYPORT、BT_HCIUART、
