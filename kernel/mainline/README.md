@@ -4,6 +4,9 @@
 自动套用 7 组设备补丁和一份精简配置，不用克隆定制 Linux 树或安装 CachyOS。
 这不是“原版内核零补丁支持”，也不代表补丁已进入上游。仅适用于这里锁定的 7.4，不自动追踪新版。
 
+**需要 Waydroid 的 Binder 接口？** 下方 ML1 不含该驱动。另有 [ML2 编译与虚拟机验证](binder/README.md)，
+用 `bash kernel/mainline/binder/build.sh` 编译带上游 Rust Binder 的独立候选；它不属于 ML1 实机试验包。
+
 ## 直接复核已构建的包（无需编译）
 
 下载 [GitHub 实验包](https://github.com/E7G/xiaomi-latte-flash_tools/releases/download/mipad2-74-ml1-arch-lab-20261230/mipad2-7.4-ml1-lab.zip) 后，在本分支仓库根目录执行：
