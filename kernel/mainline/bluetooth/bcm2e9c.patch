@@ -1,0 +1,38 @@
+diff --git a/drivers/acpi/x86/utils.c b/drivers/acpi/x86/utils.c
+--- a/drivers/acpi/x86/utils.c
++++ b/drivers/acpi/x86/utils.c
+@@ -82,6 +82,17 @@
+ 	      }),
+ 
+ 	/*
++	 * With the Windows OS selection on the Mi Pad 2, the firmware
++	 * hides the onboard Bluetooth controller but still describes
++	 * its UART and GPIOs. Let serdev use these resources directly.
++	 */
++	ENTRY(ACPI_STA_DEFAULT, "BCM2E9C", NULL, "\\_SB_.PCI0.URT1.BTH1",
++	      INTEL_ATOM_AIRMONT, {
++		DMI_EXACT_MATCH(DMI_SYS_VENDOR, "Xiaomi Inc"),
++		DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "Mipad2"),
++	      }),
++
++	/*
+ 	 * Lenovo Yoga Book uses PWM2 for touch keyboard backlight control.
+ 	 * It needs to be enabled only for the Android device version (YB1-X90*
+ 	 * aka YETI-11); the Windows version (YB1-X91*) uses ACPI control
+@@ -193,6 +204,16 @@
+ 		if (override_status_ids[i].path) {
+ 			struct acpi_buffer path = { ACPI_ALLOCATE_BUFFER, NULL };
+ 			bool match;
++
++			/*
++			 * Combined path and HID entries describe bus clients.
++			 * Do not turn a missing bus resource into a platform
++			 * device with the same ID.
++			 */
++			if (override_status_ids[i].hid[0].id[0] &&
++			    (!adev->flags.enumeration_by_parent ||
++			     !acpi_dev_hid_match(adev, override_status_ids[i].hid[0].id)))
++				continue;
+ 
+ 			if (acpi_get_name(adev->handle, ACPI_FULL_PATHNAME, &path))
+ 				continue;

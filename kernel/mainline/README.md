@@ -7,6 +7,8 @@
 **原版 7.4 或 Arch 7.3.11-arch1-2 已能启动，但没有触屏？** 先运行 `sh kernel/mainline/touch/check.sh` 只读检查。
 如果固件隐藏了 FTSC1000，可[只编译一个可卸载的外置模块](touch/README.md)。尚待实机验证。
 
+**Wi-Fi 正常但没有板载蓝牙？** 运行 `sh kernel/mainline/bluetooth/check.sh`。先分辨固件隐藏和驱动未绑定，再看[单文件 ACPI 补丁](bluetooth/README.md)。
+
 **原版 7.4 已能启动，只缺加速度计方向？** 见[不编内核的方向规则和独立指南针修复](sensors/README.md)。
 运行 `sudo sh kernel/mainline/sensors/accel.sh install` 只补缺失的 udev 方向配置，不替代整机适配。
 
