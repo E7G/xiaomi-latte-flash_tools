@@ -4,6 +4,9 @@
 自动套用 7 组设备补丁和一份精简配置，不用克隆定制 Linux 树或安装 CachyOS。
 这不是“原版内核零补丁支持”，也不代表补丁已进入上游。仅适用于这里锁定的 7.4，不自动追踪新版。
 
+**原版 7.4 已能启动，但没有触屏？** 先运行 `sh kernel/mainline/touch/check.sh` 只读检查。
+如果固件隐藏了 FTSC1000，可[只编译一个可卸载的外置模块](touch/README.md)。尚待实机验证。
+
 **原版 7.4 已能启动，只缺加速度计方向？** 见[不编内核的方向规则和独立指南针修复](sensors/README.md)。
 运行 `sudo sh kernel/mainline/sensors/accel.sh install` 只补缺失的 udev 方向配置，不替代整机适配。
 

@@ -1,0 +1,66 @@
+# 已启动原版 Linux 7.4，但没有内置触屏？
+
+这是**可卸载的外置板级模块**，只补充被固件隐藏的 FTSC1000。沿用发行版内核的
+I²C-HID、hid-multitouch 和 evdev，不需要重编整套内核。只做过 7.4.0 虚拟机验证，
+尚未在平板的原版 7.4 上确认。它不解决开机、显示、音频或电源管理。
+**不要在 LPAT31、ML1、ML2 或已有同类补丁的内核上加载。**
+
+## 操作
+
+从仓库根目录运行，先只读检查（不扫描 I²C 地址、不加载模块）：
+
+```sh
+sh kernel/mainline/touch/check.sh
+```
+
+- `PRESENT`（退出码 0）：已找到唯一的直触多点输入节点，不重复加载。它只验证能力，
+  不代表面板实际产生了输入。用 `sudo evtest /dev/input/eventN`（替换为输出节点）
+  检查点击、移动、松手和双指，注意不要选择同一控制器的键盘节点。
+- `SKIP`（1）：停止，核对硬件、ACPI、现有驱动或资源冲突；不要强制绑定。
+- `CANDIDATE`（2）：可尝试下列步骤。只在已有备用输入、能回退的测试环境中操作；
+  内核模块还会独立检查设备和 IRQ，不会强制改写冲突的触发方式。
+
+使用与运行内核**完全对应**的头文件、编译工具链和 kmod（Arch 的 linux 对应
+linux-headers；使用其他内核包时不要混用头文件）。需要 CONFIG_MODULE_UNLOAD、
+ACPI、DMI、GPIOLIB、Cherryview GPIO、DesignWare I²C、I2C_HID_OF、HID_MULTITOUCH
+和 INPUT_EVDEV。没有前述支持的内核不能靠该模块单独补齐。模块签名策略仍然有效。
+
+```sh
+# 普通用户，输出到新目录；只编译 module/ 下的一个模块
+bash kernel/mainline/touch/build.sh "$PWD/latte-touch-build"
+
+# 可选：仅本次启动试用，需信任本地源码和构建结果
+sudo sh kernel/mainline/touch/try.sh "$PWD/latte-touch-build/latte-touch.ko"
+```
+
+试用脚本复查型号、设备、模块版本，必要时加载内核自带的驱动，再注册 I²C 客户端。
+8 次轮询仍未找到直触节点则尝试卸载该外置模块。成功后仍需用 evtest 验证。
+撤销：`sudo rmmod latte_touch`，或重启。不修改 GRUB、initramfs、模块目录和开机配置；
+不会卸载可能由其他设备共享的内核自带驱动。升级后需用新头文件重新构建到新目录。
+
+## 依据和限制
+
+- Windows INF 中的 [FTSC1000 标识和 7.2 回退条件](https://github.com/E7G/linux_latte/blob/785e54aeaabd9ff33d748ec4307823cddcbe32b4/fix_file/tests/mipad2-72-i2c-fallback.md)
+  对应 [板级资源](https://github.com/E7G/linux_latte/blob/785e54aeaabd9ff33d748ec4307823cddcbe32b4/drivers/platform/x86/x86-android-tablets/other.c#L998-L1015)。
+  仅匹配 Xiaomi Inc / Mipad2、I2C6 直属的单个 FTSC1000、_STA=0、地址 0x38。
+  使用 INT33FF:03 引脚 77（低电平中断）、INT33FF:01 引脚 20（低有效复位），
+  解除复位后延时 120 ms。不写 TCPL，不替换 ACPI 表，不硬编码 Linux 总线号。
+- 不含 [ML1/ML2 的 BAD_INPUT_SIZE 修正](../patches/01-tablet.patch)。
+  若能枚举却无触摸事件，保留 `journalctl -k -b` 中的 I²C-HID 报告长度、复位和 IRQ 信息，
+  卸载并回退，不视作适配成功。模拟设备发送的是合法报文，不代表实际面板的时序或固件。
+
+## 本地复现
+
+使用 Linux x86-64 非 root 用户，工具和 tar 包 SHA-256 见
+[工作流](../../../.github/workflows/mipad2-touch.yml)。传入全新解压、未经补丁的 7.4 和两个新目录：
+
+```sh
+bash kernel/mainline/touch/vm/test-kernel.sh "$PWD/linux-7.4" "$PWD/touch-vm-kbuild"
+bash kernel/mainline/touch/vm/test-vm.sh "$PWD/touch-vm-kbuild" "$PWD/touch-results"
+```
+
+仅用于无磁盘 QEMU，**不要安装测试内核或模拟模块**。9 个场景涵盖：
+隐藏设备上两次按下/松开、重复试用、卸载重载和控制器解绑；地址占用、可见设备、
+非零异常状态、缺失节点、错误父节点、错误机型、中断冲突；缺失复位 GPIO 时自动撤销。
+负例同时检查模拟总线传输为零。核对 result.txt、各场景日志和 test.config；
+SHA256SUMS 记录该次测试二进制身份，不要求不同工具链生成相同二进制。
