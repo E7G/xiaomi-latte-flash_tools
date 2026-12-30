@@ -4,6 +4,21 @@
 不包含 LP8556 背光、热限亮、DSI 恢复或其他整机适配。尚未验证实机亮屏、恢复或待机功耗。
 不要覆盖 LPAT31，也不要把此补丁直接叠到 ML1/ML2 上。
 
+## 免编译准备完整候选包
+
+需要整机配置时，在 Linux 电脑的仓库根目录运行以下命令。它下载并校验
+[MAP1 预览包](https://github.com/E7G/xiaomi-latte-flash_tools/releases/tag/mipad2-74-map1-display-lab-20261230)，
+生成独立目录，不安装、不选择任何启动项。依赖、离线导入和原机限定条件见[控制台试验说明](TABLET.md)。
+
+```bash
+bash kernel/mainline/display/prepare.sh "$PWD/map1-review"
+```
+
+唯一接受的包来自 [Actions 52688720569](https://github.com/E7G/xiaomi-latte-flash_tools/actions/runs/52688720569)
+（源码 835111a，artifact 18216114638），SHA-256
+`910f8019ad499c1ae246bb2abcfff84d622d75388b6c14713da1d7865b94f1a9`。
+它包括完整板级适配，不是上面那一个文件的补丁。不会与 ML1、ML2 混用模块、证书或启动槽。
+
 ## 为什么改映射
 
 [原集成配方](../patches/02-display.patch)把所有 i915 特例的初始化提前，
@@ -84,3 +99,22 @@ python3 -IB kernel/mainline/display/verify.py "$zip" --sha256 "$digest" --negati
 内嵌模块、Binder 与切根日志、单次启动项消费和 LPAT31 回退记录。它检查归档中的既有证据，
 不是重跑硬件测试。反例中的 zstd 提前结束报错是有意截断数据所致，以最终退出码和
 `MAP1_NEGATIVE_PASS` 判断。
+
+## 在 QEMU 里实际启动原包
+
+在普通用户的 Arch x86-64 环境中准备 [VM 工具](../tablet/README.md)、GCC、静态 libc、
+sfdisk、sgdisk 和约 3 GiB 空间。使用上面的准备目录和
+[固定 LPAT31 归档](https://github.com/E7G/linux_latte/releases/download/mipad2-7.2.15-lpat31-cloud-fallback-20261209/mipad2-72-lpat31.tar.zst)：
+
+```bash
+python3 -IB kernel/mainline/display/test-systemd.py \
+  map1-review/mipad2-7.4-map1-display-lab.zip mipad2-72-lpat31.tar.zst "$PWD/map1-systemd"
+```
+
+实测记录：通过 Btrfs、GRUB 和原始 initramfs 进入临时 Arch 多用户系统，检查 26 个驱动注册、
+37 个签名模块加载、Binder 消息往返、错误参数和锁拒绝。虚拟机专用的 125 秒定时器触发正常
+重启后，LPAT31 到达测试 PID 1，默认项和空 next_entry 与原始 GRUB 环境块逐字节一致。
+这不验证真实外设绑定、亮屏、USB 恢复或平板上的 LPAT31 用户空间。
+
+PR 的构建输入未变时，[工作流](../../../.github/workflows/mipad2-display-map.yml)
+复核发布包、19 项反例和工具生成，不声称重新启动过虚拟机。手动派发仍完整构建。

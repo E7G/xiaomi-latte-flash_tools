@@ -10,6 +10,15 @@
 **原版 7.4 已能启动，只缺加速度计方向？** 见[不编内核的方向规则和独立指南针修复](sensors/README.md)。
 运行 `sudo sh kernel/mainline/sensors/accel.sh install` 只补缺失的 udev 方向配置，不替代整机适配。
 
+**想试带 Binder 的完整 7.4 显示候选，又不想编译？** 在 Linux 电脑、仓库根目录用普通用户运行：
+
+```bash
+bash kernel/mainline/display/prepare.sh "$PWD/map1-review"
+```
+
+自动下载并核对 [MAP1 原包](display/README.md)，生成独立的[单次控制台试用工具](display/TABLET.md)。
+它不安装、不改 GRUB、不重启；目前只通过虚拟机验证，不能代替实机稳定版 LPAT31。
+
 **只研究 i915 显示初始化？** [单文件候选补丁与映射对照测试](display/README.md)独立于 ML1/ML2，尚未验证实机亮屏。
 
 **ML1/ML2 已启动，但下边框按键仍发组合键？** 先用[导航键只读检查](navkeys/README.md)，不要启用旧按键守护进程。
