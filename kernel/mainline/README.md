@@ -10,6 +10,8 @@
 **原版 7.4 已能启动，只缺加速度计方向？** 见[不编内核的方向规则和独立指南针修复](sensors/README.md)。
 运行 `sudo sh kernel/mainline/sensors/accel.sh install` 只补缺失的 udev 方向配置，不替代整机适配。
 
+**只研究 i915 显示初始化？** [单文件候选补丁与映射对照测试](display/README.md)独立于 ML1/ML2，尚未验证实机亮屏。
+
 **ML1/ML2 已启动，但下边框按键仍发组合键？** 先用[导航键只读检查](navkeys/README.md)，不要启用旧按键守护进程。
 
 **需要 Waydroid 的 Binder 接口？** 下方 ML1 不含该驱动。另有 [ML2 编译与虚拟机验证](binder/README.md)，

@@ -1,0 +1,46 @@
+diff --git a/drivers/gpu/drm/i915/display/intel_display_power_map.c b/drivers/gpu/drm/i915/display/intel_display_power_map.c
+--- a/drivers/gpu/drm/i915/display/intel_display_power_map.c
++++ b/drivers/gpu/drm/i915/display/intel_display_power_map.c
+@@ -2,6 +2,9 @@
+ /*
+  * Copyright © 2022 Intel Corporation
+  */
++
++#include <linux/dmi.h>
++#include <linux/pci.h>
+ 
+ #include <drm/drm_print.h>
+ #include <drm/intel/vlv_iosf_sb_regs.h>
+@@ -1797,6 +1800,16 @@
+ 	I915_PW_DESCRIPTORS(xelpdp_power_wells_aux),
+ };
+ 
++static bool chv_mipad2_skip_bc_init(struct intel_display *display)
++{
++	const struct pci_dev *pdev = to_pci_dev(display->drm->dev);
++
++	return pdev->vendor == PCI_VENDOR_ID_INTEL && pdev->device == 0x22b0 &&
++	       pdev->subsystem_vendor == 0x1d72 && pdev->subsystem_device == 0x1502 &&
++	       dmi_match(DMI_SYS_VENDOR, "Xiaomi Inc") &&
++	       dmi_match(DMI_PRODUCT_NAME, "Mipad2");
++}
++
+ static void init_power_well_domains(const struct i915_power_well_instance *inst,
+ 				    struct i915_power_well *power_well)
+ {
+@@ -1863,6 +1876,15 @@
+ 		pw->instance_idx = inst - desc->instances->list;
+ 
+ 		init_power_well_domains(inst, pw);
++
++		/*
++		 * The Mi Pad 2 uses DSI. Avoid requesting the B/C common
++		 * PHY just for INIT. Keep explicit lane and AUX requests
++		 * and make the reference accounting use the same mapping.
++		 */
++		if (display->platform.cherryview && id == VLV_DISP_PW_DPIO_CMN_BC &&
++		    chv_mipad2_skip_bc_init(display))
++			clear_bit(POWER_DOMAIN_INIT, pw->domains.bits);
+ 
+ 		plt_idx++;
+ 

@@ -1,10 +1,14 @@
-name: Mi Pad 2 upstream and Arch touchscreen
+name: Mi Pad 2 touchscreen and display mapping
 on:
   workflow_dispatch:
   pull_request:
     branches: [codex/mipad2-7.2-integrated]
     paths:
       - kernel/mainline/touch/**
+      - kernel/mainline/display/**
+      - kernel/mainline/patches/**
+      - kernel/mainline/mipad2_defconfig
+      - kernel/mainline/patched.sha256
       - .github/workflows/mipad2-touch.yml
 permissions:
   contents: read
@@ -51,3 +55,21 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
           path: ${{ runner.temp }}/touch-arch/
+
+      - name: Compare both display maps in the same unpatched test kernel
+        working-directory: kernel/mainline/display/vm
+        run: |
+          mkdir "$RUNNER_TEMP/display"
+          bash test-vm.sh "$RUNNER_TEMP/linux-7.4" "$RUNNER_TEMP/kbuild" "$RUNNER_TEMP/display/vm"
+      - name: Build shared i915 and Xe objects and board configuration
+        working-directory: kernel/mainline/display/vm
+        run: |
+          bash build-objects.sh "$RUNNER_TEMP/linux.tar.xz" "$RUNNER_TEMP/display/shared"
+          bash integrated.sh "$RUNNER_TEMP/linux.tar.xz" "$RUNNER_TEMP/display/board"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: mipad2-display-map
+          retention-days: 30
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/display/
