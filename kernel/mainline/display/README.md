@@ -67,3 +67,20 @@ JOBS=4 bash kernel/mainline/display/build.sh "$PWD/map1-result"
 产物目录中 `artifacts/` 是内核与模块，`vm/` 是虚拟机槽和日志，`Module.symvers`
 记录本次符号版本。它们不是平板安装包。**不要用 ML1、ML2 的安装或启动脚本加载 MAP1**。
 即使全套虚拟机测试通过，仍需在具备 USB 恢复通道的实机上单独验证。
+
+### 离线核对 MAP1 归档
+
+只认有独立可信 SHA-256 的 **MAP1** ZIP（例如对应 Actions 的 `mipad2-7.4-map1-display-lab`
+artifact digest，不用下载后现算的散列作为来源证明）。需要 Python 3.11+、GNU 工具、
+带 zstd 支持的 kmod、zstd 和 OpenSSL。不会加载包内模块或运行包内程序。
+
+```sh
+python3 -IB kernel/mainline/display/verify.py "$zip" --sha256 "$digest"
+# 同样验证内容，另在临时目录中做 19 项错误输入测试
+python3 -IB kernel/mainline/display/verify.py "$zip" --sha256 "$digest" --negative
+```
+
+主要检查：本次构建配方、内核内嵌配置与证书、模块签名及符号表、initramfs 串口服务和
+内嵌模块、Binder 与切根日志、单次启动项消费和 LPAT31 回退记录。它检查归档中的既有证据，
+不是重跑硬件测试。反例中的 zstd 提前结束报错是有意截断数据所致，以最终退出码和
+`MAP1_NEGATIVE_PASS` 判断。
