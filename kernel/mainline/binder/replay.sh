@@ -37,7 +37,18 @@ docker run --rm --security-opt=no-new-privileges \
         printf "Server = https://archive.archlinux.org/repos/%s/\$repo/os/\$arch\n" "$SNAPSHOT" > /etc/pacman.d/mirrorlist
         pacman-key --init
         pacman-key --populate archlinux
-        pacman -Syu --noconfirm --needed python kmod openssl zstd
+        # Retry only transient archive transfer failures, before installation.
+        deps=(--noconfirm --needed python kmod openssl zstd)
+        for attempt in 1 2 3; do
+            if LC_ALL=C pacman -Syuw "${deps[@]}" 2>&1 | tee /tmp/download.log; then break; fi
+            if (( attempt == 3 )) ||
+               grep -Eiq "invalid or corrupted|invalid signature|unknown trust|marginal trust|failed to validate" /tmp/download.log ||
+               ! grep -Eiq "failed retrieving file.*(Operation too slow|timed out|reset by peer|HTTP error 5[0-9]{2}|returned error: 5[0-9]{2})" /tmp/download.log; then
+                exit 1
+            fi
+            sleep "$((5 * attempt))"
+        done
+        pacman -Su "${deps[@]}"
         useradd -m builder
         cd /mainline
         sha256sum --strict --quiet -c binder/systemd.sha256
