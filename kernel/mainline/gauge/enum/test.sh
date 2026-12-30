@@ -4,7 +4,13 @@
 set -euo pipefail
 export LC_ALL=C
 umask 077
-[[ $EUID != 0 && $# == 2 && $(uname -m) == x86_64 ]]
+[[ $EUID != 0 && $(uname -m) == x86_64 ]]
+exact=
+if [[ $# == 4 && $1 == --exact ]]; then
+    exact=$(realpath -e "$2")
+    shift 2
+fi
+[[ $# == 2 ]]
 unset KBUILD_OUTPUT KBUILD_EXTMOD KCONFIG_CONFIG KCONFIG_ALLCONFIG LOCALVERSION CROSS_COMPILE
 here=$(dirname "$(realpath -e "$0")")
 pair=$(realpath -e "$1")
@@ -13,19 +19,32 @@ out=$(realpath -e "$2")
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
-bash "$here/../prepare.sh" "$pair/linux-7.4" "$work/review" > "$out/status-host.log"
-mkdir scoped
-cp review/drivers/power/supply/bq27xxx_battery.c scoped/
-echo 'obj-m := bq27xxx_battery.o' > scoped/Makefile
-make -s -C "$pair/build" M="$work/scoped" W=1 modules
+if [[ -z $exact ]]; then
+    bash "$here/../prepare.sh" "$pair/linux-7.4" "$work/review" > "$out/status-host.log"
+    mkdir scoped
+    cp review/drivers/power/supply/bq27xxx_battery.c scoped/
+    echo 'obj-m := bq27xxx_battery.o' > scoped/Makefile
+    make -s -C "$pair/build" M="$work/scoped" W=1 modules
+else
+    cmp "$pair/build/.config" "$exact/build/.config"
+fi
 mkdir sim
 cp "$here/enum.c" "$here/../vm/sim.h" sim/
 echo 'obj-m := enum.o' > sim/Makefile
 make -s -C "$pair/build" M="$work/sim" W=1 modules
-modules=("$work/sim/enum.ko" "$pair/build/drivers/leds/led-class.ko"
-    "$pair/build/drivers/power/supply/"bq27xxx_battery{,_i2c}.ko
-    "$pair/build/drivers/platform/x86/x86-android-tablets/x86-android-tablets.ko")
-sha256sum "$work/scoped/bq27xxx_battery.ko" "$pair"/{stock,fixed,build/.config} "${modules[@]}" > "$out/inputs.sha256"
+modules_for() {
+    modules=("$work/sim/enum.ko" "$1/build/drivers/leds/led-class.ko"
+        "$1/build/drivers/power/supply/"bq27xxx_battery{,_i2c}.ko
+        "$1/build/drivers/platform/x86/x86-android-tablets/x86-android-tablets.ko")
+}
+modules_for "$pair"
+if [[ -z $exact ]]; then
+    kinds=(stock fixed combined)
+    sha256sum "$work/scoped/bq27xxx_battery.ko" "$pair"/{stock,fixed,build/.config} "${modules[@]}" > "$out/inputs.sha256"
+else
+    kinds=(before exact)
+    sha256sum "$pair"/{stock,build/.config} "${modules[@]}" > "$out/inputs.sha256"
+fi
 firm=${OVMF_DIR:-/usr/share/edk2/x64}
 if [[ -z ${OVMF_DIR:-} && ! -r $firm/OVMF_CODE.4m.fd ]]; then firm=/usr/share/OVMF; fi
 code=$firm/OVMF_CODE.4m.fd
@@ -36,11 +55,20 @@ if [[ ! -r $code ]]; then
 fi
 args=()
 if [[ -n ${QEMU_DATA:-} ]]; then args+=(-L "$QEMU_DATA"); fi
-for kind in stock fixed combined; do
+for kind in "${kinds[@]}"; do
     image=$pair/$kind
     if [[ $kind == combined ]]; then image=$pair/fixed; fi
     modes=(visible hidden)
     if [[ $kind == fixed ]]; then modes+=(model vendor path cid addr speed adapter multi cpu); fi
+    if [[ $kind == before ]]; then
+        image=$pair/stock
+        modes=(near-model near-vendor)
+    elif [[ $kind == exact ]]; then
+        image=$exact/build/arch/x86/boot/bzImage
+        modules_for "$exact"
+        sha256sum "$image" "${modules[@]}" >> "$out/inputs.sha256"
+        modes=(visible hidden near-model near-vendor pwm-model pwm-vendor)
+    fi
     for mode in "${modes[@]}"; do
         name=$kind-$mode
         mkdir -p "$name/root"/{bin,proc,dev,sys}
@@ -55,10 +83,17 @@ for kind in stock fixed combined; do
             vendor='Xiaomi Inc'
             model=Mipad2
             cpu=76
-            if [[ $mode != hidden ]];then sed -i 's/Name (OSID, One)/Name (OSID, 2)/' case.asl;fi
+            if [[ $kind == before || $kind == exact ]]; then
+                # Keep PWM2 visible in near-* to isolate the board match;
+                # hide it separately to test the ACPI override.
+                pwm_status=Zero
+                if [[ $mode == near-* ]]; then pwm_status=0x0F; fi
+                sed -i "/_HID, \"80862289\"/a\\            Name (_STA, $pwm_status)" case.asl
+            fi
+            if [[ $mode != hidden && $mode != *-* ]];then sed -i 's/Name (OSID, One)/Name (OSID, 2)/' case.asl;fi
             case "$mode" in
-                model) model=Mipad20 ;;
-                vendor) vendor='Xiaomi Inc Test' ;;
+                model|near-model|pwm-model) model=Mipad20 ;;
+                vendor|near-vendor|pwm-vendor) vendor='Xiaomi Inc Test' ;;
                 cpu) cpu=77 ;;
                 path) sed -i 's/ANF1/ANF2/' case.asl ;;
                 cid) sed -i '/_HID/s/TXN27520/LATX0004/' case.asl ;;
@@ -91,4 +126,9 @@ for kind in stock fixed combined; do
         )
     done
 done
-echo "ebb4d2a7655e73b579add63a25330a908aa6a73a3efe083cb00d576465a490ec  $out/result.txt" | sha256sum -c -
+if [[ -n $exact ]]; then
+    expected=31133ddf69ada6544f91d9300bbb47e06a6f846c7760bd1239756e519056321f
+else
+    expected=ebb4d2a7655e73b579add63a25330a908aa6a73a3efe083cb00d576465a490ec
+fi
+echo "$expected  $out/result.txt" | sha256sum -c -

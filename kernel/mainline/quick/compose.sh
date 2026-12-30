@@ -5,10 +5,10 @@ set -euo pipefail
 export LC_ALL=C
 umask 077
 usage() {
-    echo "Usage (non-root): bash $0 LINUX_74 NEW_DIR [bluetooth] [anf1] [discharge]" >&2
+    echo "Usage (non-root): bash $0 LINUX_74 NEW_DIR [bluetooth] [anf1] [discharge] [exact]" >&2
     exit 2
 }
-[[ $EUID != 0 && $# -ge 3 && $# -le 5 ]] || usage
+[[ $EUID != 0 && $# -ge 3 && $# -le 6 ]] || usage
 base=$(dirname "$(dirname "$(realpath -e "$0")")")
 src=$(realpath -e -- "$1")
 dst=$(realpath -m -- "$2")
@@ -18,12 +18,13 @@ dst=$(realpath -m -- "$2")
 case "$dst/" in "$src/"*|"$base/"*) usage ;; esac
 case "$dst" in *$'\n'*|*\\*) usage ;; esac
 shift 2
-bt=0; ac=0; dg=0
+bt=0; ac=0; dg=0; exact=0
 for item in "$@"; do
     case "$item" in
         bluetooth) [[ $bt == 0 ]] || usage; bt=1 ;;
         anf1) [[ $ac == 0 ]] || usage; ac=1 ;;
         discharge) [[ $dg == 0 ]] || usage; dg=1 ;;
+        exact) [[ $exact == 0 ]] || usage; exact=1 ;;
         *) usage ;;
     esac
 done
@@ -72,6 +73,24 @@ if (( dg )); then
     echo "7ac7584accdd9ded4780b4fc5dd136abac367d50f6b3df964f0e2273557b4ccc  orig/$b" | sha256sum -c -
     bash "$base/gauge/prepare.sh" "$src" status
     install -Dm644 "status/$b" "result/$b"
+fi
+if (( exact )); then
+    # Lock every affected upstream file before changing the five original
+    # vendor/product pairs. The optional Bluetooth entry is already exact.
+    pins=$base/quick/exact.sha256
+    echo "ae26395f6ac5362139ee72a288a92d106085b1eee5aac370fe8f6bcc541d8f7d  $pins" | sha256sum -c -
+    (cd "$src"; sha256sum --strict -c "$pins")
+    while read -r _ file; do
+        if [[ ! -f "orig/$file" ]]; then
+            files+=("$file")
+            install -Dm644 "$src/$file" "orig/$file"
+            install -Dm644 "orig/$file" "result/$file"
+        fi
+        [[ $(grep -Fc 'DMI_MATCH(DMI_SYS_VENDOR, "Xiaomi Inc"),' "result/$file") == 1 ]]
+        [[ $(grep -Fc 'DMI_MATCH(DMI_PRODUCT_NAME, "Mipad2"),' "result/$file") == 1 ]]
+        sed -i -e '/DMI_MATCH(DMI_SYS_VENDOR, "Xiaomi Inc")/s/DMI_MATCH/DMI_EXACT_MATCH/' \
+               -e '/DMI_MATCH(DMI_PRODUCT_NAME, "Mipad2")/s/DMI_MATCH/DMI_EXACT_MATCH/' "result/$file"
+    done < "$pins"
 fi
 for file in "${files[@]}"; do
     cmp "$src/$file" "orig/$file"

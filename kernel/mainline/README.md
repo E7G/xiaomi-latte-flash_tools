@@ -34,7 +34,7 @@ bash kernel/mainline/quick/build.sh "$PWD/mipad2-modules"
 **触屏已能用，但下边框三键发出快捷键？** 先运行 `sh kernel/mainline/navkeys/navkeys.sh check`。
 若返回 `Eligible`，可按[三键说明](navkeys/README.md)安装一条 udev 规则，无需重新编译内核。
 
-## 在原版 Linux 7.4 上选配蓝牙、电池
+## 在原版 Linux 7.4 上选配蓝牙、电池和机型匹配
 
 只想改少数功能，不用套整套平板内核。先按上面的检查结果选参数，用普通用户在构建机运行：
 例如，蓝牙被隐藏、已有电池但拔电仍显示满电，只选这两项。
@@ -46,8 +46,9 @@ bash kernel/mainline/quick/compose.sh /path/to/linux-7.4 "$PWD/latte-review" blu
 - `bluetooth`：固件隐藏的 [BCM2E9C](bluetooth/README.md)，不是修复蓝牙配对。
 - `anf1`：**仅在没有电池且确认 [0x55 地址冲突](gauge/enum/README.md) 时选**。已有电池就跳过。
 - `discharge`：[满电状态误报](gauge/README.md)，不改变充电策略。
+- `exact`：让共享内核只在精确匹配小米平板 2 时套用五处硬件配置，不会添加驱动。
 
-可任选一到三项。生成单份可撤销的 `mipad2.patch` 和前后校验清单，不会改源码、编译内核或安装。
+可任选一到四项。生成单份可撤销的 `mipad2.patch` 和前后校验清单，不会改源码、编译内核或安装。
 需要干净的上游 7.4 源码；不能用在 LPAT31、整机补丁树或发行版内核上。
 [应用、撤销与验证范围](quick/README.md)。
 

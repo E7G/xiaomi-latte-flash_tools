@@ -1,0 +1,5 @@
+0330ce0ad99094ca431c42f9410850a9fbc111f075f4c470e201dd8458a03bcd  drivers/acpi/x86/utils.c
+3387397ff000975caeab86ad580459fcd8d0b97546483aa54240125a033c6739  drivers/acpi/video_detect.c
+30ae2215109ffb94a9724f2e3064629b1a817fc8200b6a51959d39814e0c0027  drivers/mfd/intel_soc_pmic_chtwc.c
+46f4f130dae03bebaef0187b3d9e6115662d47e40eed2988a379b83dfa76f40e  drivers/staging/media/atomisp/pci/atomisp_csi2_bridge.c
+ab84d5d2fa795f432b29de99cb6b770b31bdb990a445e5d4b10dbaf08694a7fe  drivers/platform/x86/x86-android-tablets/dmi.c

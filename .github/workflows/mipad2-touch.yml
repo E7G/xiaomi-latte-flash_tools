@@ -10,6 +10,8 @@ on:
       - kernel/mainline/audio/**
       - kernel/mainline/gauge/**
       - kernel/mainline/quick/*compose.sh
+      - kernel/mainline/quick/test-exact.sh
+      - kernel/mainline/quick/exact.sha256
       - kernel/mainline/bluetooth/bcm2e9c.patch
       - kernel/mainline/tests/mipad2-bq27520-status-test.py
       - kernel/mainline/backlight/**
@@ -41,7 +43,7 @@ jobs:
           echo "59e4a4492710120c2bbbb4308a230137d40e5c3addfda656ef443153f02c5db6  $RUNNER_TEMP/linux.tar.xz" | sha256sum -c -
           tar --no-same-owner -xJf "$RUNNER_TEMP/linux.tar.xz" -C "$RUNNER_TEMP"
           JOBS=4 bash test-kernel.sh "$RUNNER_TEMP/linux-7.4" "$RUNNER_TEMP/kbuild"
-      - name: Check seven optional patch profiles and undo on pristine 7.4
+      - name: Check 15 optional patch profiles and undo on pristine 7.4
         run: bash kernel/mainline/quick/test-compose.sh "$RUNNER_TEMP/linux-7.4"
       - name: Test ACPI, GPIO, I2C-HID, evdev and cleanup in QEMU
         working-directory: kernel/mainline/touch/vm
@@ -129,6 +131,8 @@ jobs:
         run: |
           JOBS=4 bash build.sh "$RUNNER_TEMP/linux.tar.xz" "$RUNNER_TEMP/anf1-pair"
           bash test.sh "$RUNNER_TEMP/anf1-pair" "$RUNNER_TEMP/anf1"
+      - name: Compare exact board and PWM ownership with stock on similar DMI identities
+        run: JOBS=4 bash kernel/mainline/quick/test-exact.sh "$RUNNER_TEMP/linux.tar.xz" "$RUNNER_TEMP/anf1-pair" "$RUNNER_TEMP/anf1/exact"
       - name: Check integrated touchscreen binding, conflicts and teardown
         run: bash kernel/mainline/touchguard/vm/test.sh "$RUNNER_TEMP/anf1-pair" "$RUNNER_TEMP/anf1/touchguard"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

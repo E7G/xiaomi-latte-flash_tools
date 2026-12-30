@@ -22,13 +22,36 @@ hid=TXN27520
 adev=/sys/bus/acpi/devices/$hid:00
 ac=$bus/i2c-$hid:00
 status=15
-[ "$mode" != hidden ] || status=0
+case "$mode" in hidden|near-*|pwm-*) status=0 ;; esac
 [ "$($bb cat "$adev/status")" = "$status" ]
 [ ! -d "$bat" ]
 expected=Full
-[ "$kind" != combined ] || expected=Discharging
+case "$kind" in combined|exact) expected=Discharging ;; esac
+case "$kind" in
+    before|exact)
+        # ACPI status exposes raw _STA, not Linux's effective override.
+        raw=0
+        case "$mode" in near-*) raw=15 ;; esac
+        [ "$($bb cat /sys/bus/acpi/devices/80862289:00/status)" = "$raw" ]
+        bound=no
+        if [ -L /sys/bus/platform/devices/80862289:00/driver ]; then
+            bound=yes
+        fi
+        echo "ENUM_PWM=$kind,$mode,raw=$raw,bound=$bound"
+        case "$mode" in
+            pwm-*) [ "$bound" = no ] && [ ! -e /sys/bus/platform/devices/80862289:00 ] || exit 1 ;;
+            *) [ "$bound" = yes ] ;;
+        esac ;;
+esac
 case "$kind:$mode" in
-    *:hidden|fixed:visible|combined:visible)
+    exact:near-*|exact:pwm-*)
+        [ ! -e "$ac" ]
+        if $bb insmod /x86-android-tablets.ko; then exit 1; fi
+        for dev in "$bus/i2c-bq27520" "$bus/i2c-ktd2026" "$led" "$bat" /sys/module/x86_android_tablets; do
+            [ ! -e "$dev" ]
+        done
+        echo "ENUM_SKIP=$kind,$mode" ;;
+    before:near-*|*:hidden|fixed:visible|combined:visible|exact:visible)
         [ ! -d "$ac" ]
         for cycle in 1 2; do
             $bb insmod /x86-android-tablets.ko
