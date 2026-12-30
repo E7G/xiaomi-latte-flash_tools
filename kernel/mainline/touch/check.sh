@@ -60,6 +60,12 @@ case "$(cat "$1/path")" in
     *) stop 'unexpected ACPI path' ;;
 esac
 controller=$(cat "$1/path")
+for alt in /sys/bus/acpi/devices/ATML1000:* /sys/bus/acpi/devices/FTSC0001:*; do
+    [ -e "$alt" ] || continue
+    path=$(cat "$alt/path") || stop 'cannot identify alternate touchscreen'
+    [ "${path%.*}" = "${controller%.*}" ] || continue
+    [ "$(cat "$alt/status")" = 0 ] || stop "shared touchscreen GPIOs: $path"
+done
 bus=
 for entry in /sys/bus/i2c/devices/i2c-[0-9]*; do
     [ -r "$entry/../firmware_node/path" ] || continue
@@ -68,6 +74,8 @@ for entry in /sys/bus/i2c/devices/i2c-[0-9]*; do
     bus=${entry##*-}
 done
 [ -n "$bus" ] || stop 'I2C6 adapter not found'
-[ ! -e "/sys/bus/i2c/devices/$bus-0038" ] || stop '0x38 already occupied'
+for addr in 38 4a 4b; do
+    [ ! -e "/sys/bus/i2c/devices/$bus-00$addr" ] || stop "touchscreen address 0x$addr already occupied"
+done
 echo "CANDIDATE: hidden FTSC1000 on i2c-$bus; kernel must still check address, GPIO and IRQ"
 exit 2

@@ -20,6 +20,7 @@ sh kernel/mainline/touch/check.sh
   不代表面板实际产生了输入。用 `sudo evtest /dev/input/eventN`（替换为输出节点）
   检查点击、移动、松手和双指，注意不要选择同一控制器的键盘节点。
 - `SKIP`（1）：停止，核对硬件、ACPI、现有驱动或资源冲突；不要强制绑定。
+  如提示 `shared touchscreen GPIOs`，说明固件还启用了另一种触控描述，不能只凭 0x38 空闲就试用。
 - `CANDIDATE`（2）：可尝试下列步骤。只在已有备用输入、能回退的测试环境中操作；
   内核模块还会独立检查设备和 IRQ，不会强制改写冲突的触发方式。
 
@@ -47,7 +48,12 @@ sudo sh kernel/mainline/touch/try.sh "$PWD/latte-touch-build/latte-touch.ko"
   对应 [板级资源](https://github.com/E7G/linux_latte/blob/785e54aeaabd9ff33d748ec4307823cddcbe32b4/drivers/platform/x86/x86-android-tablets/other.c#L998-L1015)。
   仅匹配 Xiaomi Inc / Mipad2、I2C6 直属的单个 FTSC1000、_STA=0、地址 0x38。
   使用 INT33FF:03 引脚 77（低电平中断）、INT33FF:01 引脚 20（低有效复位），
-  解除复位后延时 120 ms。不写 TCPL，不替换 ACPI 表，不硬编码 Linux 总线号。
+  解除复位后延时 120 ms。不改固件变量、不替换 ACPI 表、不硬编码 Linux 总线号。
+- 实机 DSDT（SHA-256 `fe557b8b9d4b71a0d9cd443cf8a6d95e42ff6d9fb155bb1c15e9e12a78a70536`）
+  在 OSID=1 时按 TPID 区分 TCSD（0，FTSC1000，0x38）和 TCSE（1，ATML1000，0x4b）。
+  OSID=4 的 TCS0（ATML1000，0x4a）、TCSC（FTSC0001，0x38）也使用同一对 GPIO。
+  因此，只读检查和模块都排除 I²C6 上非零状态的这些备选设备；模块还会在申请 GPIO 前检查三个地址的实际客户端。
+  这是防止误接管的保护，不说明实机装有 Atmel 面板。只影响外置模块，未改变任何整机内核。
 - 不含 [ML1/ML2 的 BAD_INPUT_SIZE 修正](../patches/01-tablet.patch)。
   若能枚举却无触摸事件，保留 `journalctl -k -b` 中的 I²C-HID 报告长度、复位和 IRQ 信息，
   卸载并回退，不视作适配成功。模拟设备发送的是合法报文，不代表实际面板的时序或固件。
@@ -62,9 +68,13 @@ bash kernel/mainline/touch/vm/test-kernel.sh "$PWD/linux-7.4" "$PWD/touch-vm-kbu
 bash kernel/mainline/touch/vm/test-vm.sh "$PWD/touch-vm-kbuild" "$PWD/touch-results"
 ```
 
-仅用于无磁盘 QEMU，**不要安装测试内核或模拟模块**。9 个场景涵盖：
+仅用于无磁盘 QEMU，**不要安装测试内核或模拟模块**。每个内核 13 个场景涵盖：
 隐藏设备上两次按下/松开、重复试用、卸载重载和控制器解绑；地址占用、可见设备、
 非零异常状态、缺失节点、错误父节点、错误机型、中断冲突；缺失复位 GPIO 时自动撤销。
+另测已枚举的 TCSE、仅有可见 ACPI 节点的 TCSC、0x4a 和 0x4b 已被其他客户端占用。
+四个场景都要验证只读检查拒绝、直接加载返回 ENODEV、GPIO 请求和 I²C 传输均为零。
+TCSE 和 TCSD 的 I²C、IRQ、复位资源各 103 字节与原厂表一致，可用
+`python3 -IB kernel/mainline/touch/vm/resources.py DSDT.aml` 核对。虚拟表不模拟备选面板的 HID 描述符或完整固件。
 负例同时检查模拟总线传输为零。核对 result.txt、各场景日志和 test.config；
 SHA256SUMS 记录该次测试二进制身份，不要求不同工具链生成相同二进制。
 

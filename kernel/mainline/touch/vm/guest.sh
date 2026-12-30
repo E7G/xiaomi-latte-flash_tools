@@ -15,10 +15,21 @@ controller=/sys/bus/platform/drivers/latte-mock
 [ "$($bb cat /sys/class/dmi/id/board_name)" = LATTE-I2C-QEMU ]
 case "$mode" in
     occupied|conflict|noreset) $bb insmod /latte-mock.ko "$mode=1" ;;
+    busy4a|busy4b) $bb insmod /latte-mock.ko "alternate_addr=0x${mode#busy}" ;;
     *) $bb insmod /latte-mock.ko ;;
 esac
 [ -L "$controller/LATX0001:00" ]
 [ ! -e "$client" ]
+case "$mode" in
+    atmel)
+        [ "$($bb cat /sys/bus/acpi/devices/ATML1000:00/status)" = 15 ]
+        [ -L /sys/bus/i2c/devices/i2c-ATML1000:00 ] ;;
+    alternate-focal)
+        [ "$($bb cat /sys/bus/acpi/devices/FTSC0001:00/status)" = 15 ]
+        [ ! -e /sys/bus/i2c/devices/i2c-FTSC0001:00 ] ;;
+    busy4a|busy4b)
+        [ "$($bb cat /sys/bus/i2c/devices/*-00${mode#busy}/name)" = dummy ] ;;
+esac
 rc=0
 /bin/sh /check.sh || rc=$?
 case "$mode" in

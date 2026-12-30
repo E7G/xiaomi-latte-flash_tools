@@ -43,7 +43,9 @@ jobs:
         run: bash kernel/mainline/quick/test-compose.sh "$RUNNER_TEMP/linux-7.4"
       - name: Test ACPI, GPIO, I2C-HID, evdev and cleanup in QEMU
         working-directory: kernel/mainline/touch/vm
-        run: bash test-vm.sh "$RUNNER_TEMP/kbuild" "$RUNNER_TEMP/touch-results"
+        run: |
+          bash test-vm.sh "$RUNNER_TEMP/kbuild" "$RUNNER_TEMP/touch-results"
+          echo "13ed63b5598ec5010611e476895e9913f3bd4fe622914bcaa981c818f72a0aa4  $RUNNER_TEMP/touch-results/result.txt" | sha256sum -c -
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

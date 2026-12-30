@@ -16,6 +16,8 @@ static int irq, reset_state = -1;
 static unsigned int requests, transfers;
 static unsigned long reset_released;
 static bool occupied, conflict, noreset;
+static unsigned int alternate_addr;
+module_param(alternate_addr, uint, 0400);
 module_param(noreset, bool, 0400);
 module_param(conflict, bool, 0400);
 module_param(occupied, bool, 0400);
@@ -219,8 +221,10 @@ static int sim_probe(struct platform_device *pdev)
 	ret = devm_i2c_add_adapter(dev, &adapter);
 	if (ret)
 		return ret;
-	if (occupied) {
-		client = i2c_new_dummy_device(&adapter, 0x38);
+	if (occupied || alternate_addr) {
+		if (alternate_addr && alternate_addr != 0x4a && alternate_addr != 0x4b)
+			return -EINVAL;
+		client = i2c_new_dummy_device(&adapter, alternate_addr ?: 0x38);
 		if (IS_ERR(client))
 			return PTR_ERR(client);
 	}

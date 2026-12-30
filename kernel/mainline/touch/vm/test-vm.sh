@@ -52,17 +52,22 @@ if [[ ! -r $code ]]; then
 fi
 args=()
 if [[ -n ${QEMU_DATA:-} ]]; then args+=(-L "$QEMU_DATA"); fi
-for mode in hidden occupied visible disabled absent wrong-parent wrong-model conflict noreset; do
+for mode in hidden occupied visible disabled absent wrong-parent wrong-model conflict noreset atmel alternate-focal busy4a busy4b; do
     model=Mipad2
     cp "$here/test.asl" test.asl
     case $mode in
-        visible) sed -i 's/_STA, Zero/_STA, 0x0F/' test.asl ;;
-        disabled) sed -i 's/_STA, Zero/_STA, 0x08/' test.asl ;;
+        visible) sed -i '/Device (TCSD)/,$s/_STA, Zero/_STA, 0x0F/' test.asl ;;
+        disabled) sed -i '/Device (TCSD)/,$s/_STA, Zero/_STA, 0x08/' test.asl ;;
+        atmel) sed -i '/Device (TCSE)/,/Device (TCSC)/s/_STA, Zero/_STA, 0x0F/' test.asl ;;
+        alternate-focal) sed -i '/Device (TCSC)/,/Device (TCSD)/s/_STA, Zero/_STA, 0x0F/' test.asl ;;
         absent) sed -i 's/FTSC1000/FTSC9999/' test.asl ;;
-        wrong-parent) sed -i 's/Device (TCH0)/} Device (OTH0) { Name (_HID, "LATX0002") Device (TCH0)/' test.asl ;;
+        wrong-parent) sed -i 's/Device (TCSD)/} Device (OTH0) { Name (_HID, "LATX0002") Device (TCSD)/' test.asl ;;
         wrong-model) model=Mipad20 ;;
     esac
     iasl -ve test.asl > "$out/$mode.iasl"
+    if [[ $mode == hidden || $mode == atmel ]]; then
+        python3 -IB "$here/resources.py" test.aml
+    fi
     echo "$mode" > root/mode
     (cd root; find . -print0 | sort -z | cpio --quiet --owner=0:0 -0 -o -H newc | gzip -1 > ../rd.gz)
     cp "$vars" vars.fd

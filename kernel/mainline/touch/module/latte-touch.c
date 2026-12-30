@@ -43,7 +43,9 @@ static int latte_match(struct device *dev, const void *data)
 {
 	struct i2c_client *client = i2c_verify_client(dev);
 
-	return client && client->addr == LATTE_ADDR;
+	/* The alternate Atmel panels use the same reset and interrupt. */
+	return client && (client->addr == LATTE_ADDR || client->addr == 0x4a ||
+			  client->addr == 0x4b);
 }
 
 static void latte_drop_reset(void *data)
@@ -110,10 +112,19 @@ static int latte_add(struct device *dev, struct i2c_adapter *adap)
 /* Match the disabled firmware description, not just an empty bus. */
 static int latte_hidden(struct acpi_device *child, void *data)
 {
-	unsigned long long sta;
+	const char *hid = acpi_device_hid(child);
 	unsigned int *count = data;
+	unsigned long long sta;
 
-	if (strcmp(acpi_device_hid(child), "FTSC1000"))
+	/* TCSE, TCS0 and TCSC share GPO3:77 and GPO1:20 with TCSD.
+	 * Check _STA even when the alternate client has not probed yet.
+	 */
+	if (!strcmp(hid, "ATML1000") || !strcmp(hid, "FTSC0001")) {
+		if (ACPI_FAILURE(acpi_bus_get_status_handle(child->handle, &sta)) || sta)
+			return -ENODEV;
+		return 0;
+	}
+	if (strcmp(hid, "FTSC1000"))
 		return 0;
 	if (ACPI_FAILURE(acpi_bus_get_status_handle(child->handle, &sta)) || sta)
 		return -ENODEV;
