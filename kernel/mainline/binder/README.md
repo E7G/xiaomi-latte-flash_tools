@@ -19,6 +19,22 @@ bash kernel/mainline/binder/container.sh "$PWD/ml2-results"
 输出仅包括 artifacts、Module.symvers、工具版本与 vm/ 下的镜像和记录，不导出签名私钥。
 GitHub 工作流的 ML2 作业独立执行本命令。每次构建单独签名，不要交叉使用内核和模块。
 
+## 已有 GitHub 原包：离线核验，不用重新编译
+
+使用本次成功作业 **mipad2-7.4-ml2-binder-lab** 的原始 ZIP 和 GitHub 提供的
+artifact digest，不要重新打包，也不要用待测下载自己算出的摘要作为信任来源。
+普通 Linux 用户需 Python 3.11+、GNU 工具、kmod（支持 zstd）、OpenSSL 和 zstd。
+
+```bash
+python3 -I -B kernel/mainline/binder/verify.py mipad2-7.4-ml2-binder-lab.zip --sha256 "$TRUSTED_DIGEST"
+```
+
+核对构建配方、内嵌配置、证书、签名模块与符号版本、启动镜像中的两个模块和早期串口，
+并复核 Binder、切根和回退日志。只读取原包，在临时目录处理；不执行包内代码，不加载模块，
+不启动 VM。用同样参数调用 `test-verify.py` 可另做篡改拒绝测试（末尾故意截断 zstd 数据）。
+完整容器在编译前检查 Arch 的 `/usr/share/edk2/x64`；单独运行 IPC 测试也支持 Ubuntu
+的 `/usr/share/OVMF`，外部 SDK 可显式设置 `OVMF_DIR`，缺文件即退出。
+
 ## 只在本机编内核
 
 在有完整工具链的 Arch 或 WSL2 Linux 文件系统中：

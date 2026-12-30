@@ -6,6 +6,21 @@ export LC_ALL=C
 umask 077
 here=$(cd -- "$(dirname -- "$0")" && pwd -P)
 [[ $EUID != 0 && $# == 3 ]] || { echo 'Usage: bash test-vm.sh ml2|ml1|lpat31 INPUT NEW_RESULTS' >&2; exit 2; }
+# Arch edk2-ovmf and Ubuntu ovmf use different roots and naming schemes.
+# Never silently override an explicit SDK selection or mix the two pairs.
+firm=${OVMF_DIR:-/usr/share/edk2/x64}
+if [[ -z ${OVMF_DIR:-} && ! -f $firm/OVMF_CODE.4m.fd ]]; then
+    firm=/usr/share/OVMF
+fi
+code=$firm/OVMF_CODE.4m.fd
+vars=$firm/OVMF_VARS.4m.fd
+if [[ ! -f $code ]]; then
+    code=$firm/OVMF_CODE_4M.fd
+    vars=$firm/OVMF_VARS_4M.fd
+fi
+for file in "$code" "$vars"; do
+    [[ -s $file && -r $file ]] || { echo "Missing UEFI firmware: $file" >&2; exit 2; }
+done
 mode=$1
 input=$(realpath -e "$2")
 mkdir -- "$3"
@@ -90,13 +105,6 @@ GUEST
 chmod 755 root/init
 (cd root; find . -print0 | sort -z | cpio --quiet --owner=0:0 -0 -o -H newc | gzip -1) > ramdisk.gz
 sha256sum vmlinuz root/ipc ramdisk.gz > "$out/tested.sha256"
-firm=${OVMF_DIR:-/usr/share/OVMF}
-code=$firm/OVMF_CODE_4M.fd
-vars=$firm/OVMF_VARS_4M.fd
-if [[ -f "$firm/OVMF_CODE.4m.fd" ]]; then
-    code=$firm/OVMF_CODE.4m.fd
-    vars=$firm/OVMF_VARS.4m.fd
-fi
 cp "$vars" vars.fd
 args=()
 if [[ -n ${QEMU_DATA:-} ]]; then args+=(-L "$QEMU_DATA"); fi

@@ -37,13 +37,18 @@ docker run --rm --security-opt=no-new-privileges \
         pacman -Syu --noconfirm --needed base-devel git bc cpio curl clang llvm lld compiler-rt libelf \
             rust rust-src rust-bindgen python kmod openssl zstd systemd mkinitcpio mkinitcpio-busybox \
             btrfs-progs qemu-system-x86 qemu-system-x86-firmware edk2-ovmf grub mtools dosfstools gptfdisk
+        # Fail before compiling if the snapshot changed its firmware layout.
+        export OVMF_DIR=/usr/share/edk2/x64
+        for part in CODE VARS; do
+            test -s "$OVMF_DIR/OVMF_${part}.4m.fd" || { echo "Missing Arch OVMF $part" >&2; exit 2; }
+        done
         useradd -m builder
         cd /home/builder
         runuser -u builder -- env HOME=/home/builder WORK=/home/builder/work JOBS="$JOBS" bash /mainline/binder/build.sh
         pkg=(work/binder/package.*)
         sym=(work/binder/out-*/Module.symvers)
         [[ ${#pkg[@]} == 1 && ${#sym[@]} == 1 ]]
-        runuser -u builder -- env PATH=/usr/local/bin:/usr/bin bash /mainline/binder/qualify.sh "$pkg" "$sym" /lpat31.tar.zst vm
+        runuser -u builder -- env OVMF_DIR="$OVMF_DIR" PATH=/usr/local/bin:/usr/bin bash /mainline/binder/qualify.sh "$pkg" "$sym" /lpat31.tar.zst vm
         cp -r -- "$pkg/artifacts" vm /result/
         cp -- "$sym" /result/
         pacman -Q | LC_ALL=C sort > /result/sdk-packages.txt
