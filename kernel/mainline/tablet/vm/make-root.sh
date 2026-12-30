@@ -3,6 +3,7 @@
 # Invoked only in test-rollback's private working directory.
 set -euo pipefail
 root=fit/@
+[[ $# == 1 && -d $1 ]]
 [[ $EUID != 0 && -d $root/var/lib/mipad2-kernel && ! -e $root/usr && ! -L $root/usr ]]
 here=$(cd "$(dirname "$0")" && pwd)
 u=${ARCH_USR:-/usr}
@@ -16,7 +17,7 @@ ln -s usr/lib "$root/lib64"
 ln -s lib "$root/usr/lib64"
 ln -s bin "$root/usr/sbin"
 bins=(
-    rm ldconfig loadkeys setfont bash cat sh init echo readlink systemctl uname mount umount
+    systemd-detect-virt rm ldconfig loadkeys setfont bash cat sh init echo readlink systemctl uname mount umount
     modprobe kmod grep stat sed sha256sum findmnt systemd-tmpfiles systemd-sysusers udevadm
     sync lsblk mkdir env cut ls blkid sleep systemd-notify dbus-broker
     dbus-broker-launch systemd-hwdb systemd-machine-id-setup journalctl
@@ -36,9 +37,13 @@ echo 'LABEL=ML1TRIAL /boot vfat ro,umask=0077 0 0' > "$root/etc/fstab"
 units="$root/etc/systemd/system"
 install -m 0644 "$here"/{guest-proof.service,mipad2-ml1-return.service,mipad2-ml1-return.timer} "$units/"
 install -m 0644 "$here"/mipad2-ml1-return "$root/usr/local/libexec/"
-install -m 0644 "$here"/guest-proof "$root/"
+install -m 0644 "$here"/{guest-proof,board-drivers} "$root/"
+install -m 0644 ml1-modules "$root/ml1-modules"
+cp ml1-modules "$1/ml1-modules"
+mkdir "$root/etc/modules-load.d"
+echo atomisp_gmin_platform > "$root/etc/modules-load.d/mipad2-camera.conf"
 mkdir "$root/var/lib/pacman" "$units/mipad2-ml1-return.timer.d"
-printf '[Timer]\nOnActiveSec=\nOnActiveSec=75s\n' > "$units/mipad2-ml1-return.timer.d/test.conf"
+printf '[Timer]\nOnActiveSec=\nOnActiveSec=105s\n' > "$units/mipad2-ml1-return.timer.d/test.conf"
 # No login, EFI updates or networking in this disposable root.
 for mask in systemd-firstboot.service systemd-logind.service systemd-logind-varlink.socket \
             getty.target systemd-networkd.service systemd-resolved.service systemd-boot-update.service; do

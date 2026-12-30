@@ -4,12 +4,12 @@
 
 ### 使用哪个包
 
-只接受以下 GitHub Actions **原始 ZIP**。二者内核与模块相同，串口镜像压缩字节不同。每次只选一行，不能交换文件。重新编译或重新压缩后的文件不在此清单内。
+只接受以下 GitHub Actions **原始 ZIP**。二者内核与模块相同，串口镜像压缩字节不同。每次只选一行，不能交换文件。运行链接用于追溯；下载链接是同一 ZIP 的长期副本。重新编译或重新压缩后的文件不在此清单内。
 
 | 运行 | 完整包 SHA-256 |
 | --- | --- |
-| [52643884653](https://github.com/E7G/xiaomi-latte-flash_tools/actions/runs/52643884653/artifacts/18197380081) | `9882e9a15bd2baa9526e7dac0d7ae2fb19b30c556c49bfe1fed3079296e19069` |
-| [52641390153](https://github.com/E7G/xiaomi-latte-flash_tools/actions/runs/52641390153/artifacts/18195223705) | `6439dbaae1dbb45adafbd12a2da49e97fe01ccdcf4d13d9abdeb8524c297a64c` |
+| [下载](https://github.com/E7G/xiaomi-latte-flash_tools/releases/download/mipad2-74-ml1-arch-lab-20261230/mipad2-7.4-ml1-lab-52643884653.zip) · [52643884653](https://github.com/E7G/xiaomi-latte-flash_tools/actions/runs/52643884653/artifacts/18197380081) | `9882e9a15bd2baa9526e7dac0d7ae2fb19b30c556c49bfe1fed3079296e19069` |
+| [下载](https://github.com/E7G/xiaomi-latte-flash_tools/releases/download/mipad2-74-ml1-arch-lab-20261230/mipad2-7.4-ml1-lab.zip) · [52641390153](https://github.com/E7G/xiaomi-latte-flash_tools/actions/runs/52641390153/artifacts/18195223705) | `6439dbaae1dbb45adafbd12a2da49e97fe01ccdcf4d13d9abdeb8524c297a64c` |
 
 可先在电脑上做[离线验收](../arch/README.md)。新构建须重新完成来源、内核/模块配对、串口镜像内容、完整启动与回退验证，再更新该清单；不要用本地自报的摘要放行。
 
@@ -22,7 +22,7 @@
 
 ```bash
 boot=替换为刚才预检输出的启动ID
-zip=/绝对路径/mipad2-7.4-ml1-lab.zip
+zip=/绝对路径/mipad2-7.4-ml1-lab-52643884653.zip
 sudo python3 -I -B kernel/mainline/tablet/stage.py --stage-only --boot "$boot" --run 52643884653 "$zip"
 ```
 
@@ -68,9 +68,21 @@ bash kernel/mainline/arch/test-rollback.sh \
 
 该模式只认上表两个 ZIP，先验证签名模块和归档内已有记录，再构造临时 UEFI、ESP 和 Btrfs @。
 不接入网卡或外部 USB 设备。GRUB 消耗单次项后，原包串口镜像在没有 UDC 的情况下继续进入 Arch。
-要求真实根上的 systemd 到达多用户目标，开启签名强制检查并装入 veth、brcmutil、cfg80211、brcmfmac。
+要求切根后 systemd 到达多用户目标，签名强制检查生效。具体检查：
+
+- 从 /etc/modules-load.d 预载 atomisp_gmin_platform，再用 11 条 ACPI、I²C、PCI 和平台设备标识请求驱动。
+  核对两颗相机、DW9761 对焦、RT5659、SST、蓝牙、Wi-Fi、PMIC 及其依赖。BCM4356 的 WCC 扩展由驱动按需请求，VM 单独加载。
+- 通过 sysfs 检查 26 项驱动注册（含 15 项内建的触控、背光、eMMC、供电及 USB 等驱动）。
+  不把 INT34D3 别名解析成另一个平台的驱动当作 Cherry Trail PMIC 成功。FTSC1000 通过板级代码创建 hid-over-i2c 客户端。
+- 补载剩余模块，将 /proc/modules 内状态为 Live 的实际集合与原包签名清单逐一比对，共 37 项。
+  日志若缺失、重复或乱序也不会通过。**注册不代表设备已绑定或固件已运行**。
+
+标识参考 [Mi Pad 2 板载蓝牙和相机检查](https://github.com/E7G/linux_latte/blob/785e54aeaabd9ff33d748ec4307823cddcbe32b4/fix_file/tests/README.md)、
+[Windows INF 和 Android 音频驱动](https://github.com/E7G/linux_latte/blob/785e54aeaabd9ff33d748ec4307823cddcbe32b4/fix_file/tests/mipad2-72-rt5659-links.md)
+及 [7.2 实机日志摘要](../arch/pci-aliases.txt)。相机使用实机的 INT33BE、TOSB0001，而非其他兼容 ID。
+
 在虚拟机内额外检查包管理锁、重复或冲突的启动参数及仿冒定时器名字均会被拒绝。
-仅在该 QEMU 测试根内，定时器于激活 75 秒后检查 ML1、DMI、启动参数、挂载、包管理锁及
+仅在该 QEMU 测试根内，定时器于激活 105 秒后检查 ML1、DMI、启动参数、挂载、包管理锁及
 已消费的 grubenv 摘要；检查成功才请求正常重启。**同一虚拟机**须自动回到 LPAT31 并由测试 PID 1
 关机。检查输出目录的 result.txt、first.clean.log 和 first.env；不能只看 ML1 的启动标记。
 

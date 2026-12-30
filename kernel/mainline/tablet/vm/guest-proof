@@ -9,11 +9,7 @@ set -eu
 [[ $(findmnt -rn -o FSTYPE --mountpoint /) == btrfs ]]
 [[ $(findmnt -rn -o FSTYPE --mountpoint /boot) == vfat ]]
 systemctl is-active mipad2-ml1-return.timer
-for mod in veth brcmutil cfg80211 brcmfmac; do
-    modprobe "$mod"
-    [[ -d /sys/module/$mod ]]
-    echo "ML1_REAL_ROOT_MODULE=$mod"
-done
+bash /board-drivers
 # Execute only the check, not its systemd unit. Check negative arguments
 # against the very same function used by the timer, in this guest only.
 guard=/usr/local/libexec/mipad2-ml1-return

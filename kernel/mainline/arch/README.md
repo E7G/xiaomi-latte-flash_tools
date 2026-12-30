@@ -5,7 +5,7 @@
 
 ## 已有 GitHub 完整包：一条命令离线验收
 
-下载 [已验证的 ML1 ZIP](https://github.com/E7G/xiaomi-latte-flash_tools/actions/runs/52641390153/artifacts/18195223705)，**不要解压重打包**。在本分支仓库根目录执行，使用普通用户、Python 3.11+、OpenSSL、zstd、kmod（测试环境 34.4，含内建模块别名支持）：
+下载 [已验证的 ML1 ZIP](https://github.com/E7G/xiaomi-latte-flash_tools/releases/download/mipad2-74-ml1-arch-lab-20261230/mipad2-7.4-ml1-lab.zip)，**不要解压重打包**。在本分支仓库根目录执行，使用普通用户、Python 3.11+、OpenSSL、zstd、kmod（测试环境 34.4，含内建模块别名支持）：
 
 ```bash
 python3 -B kernel/mainline/arch/verify-lab.py mipad2-7.4-ml1-lab.zip

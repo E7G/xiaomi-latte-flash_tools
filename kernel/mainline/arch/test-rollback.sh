@@ -43,7 +43,7 @@ size=224
 mkfs=(mkfs.btrfs)
 args=(-no-reboot -smbios type=1,manufacturer=CodexFixture,product=Mipad2)
 if ((systemd_test)); then
-    bash "$vm/make-root.sh"
+    bash "$vm/make-root.sh" "$out"
     size=768
     mkfs=(unshare -Ur mkfs.btrfs)
     args=(-smbios "type=1,manufacturer=Xiaomi Inc,product=Mipad2")

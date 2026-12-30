@@ -6,7 +6,7 @@
 
 ## 直接复核已构建的包（无需编译）
 
-下载 [GitHub 实验包](https://github.com/E7G/xiaomi-latte-flash_tools/actions/runs/52641390153/artifacts/18195223705) 后，在本分支仓库根目录执行：
+下载 [GitHub 实验包](https://github.com/E7G/xiaomi-latte-flash_tools/releases/download/mipad2-74-ml1-arch-lab-20261230/mipad2-7.4-ml1-lab.zip) 后，在本分支仓库根目录执行：
 
 ```bash
 python3 -B kernel/mainline/arch/verify-lab.py mipad2-7.4-ml1-lab.zip
