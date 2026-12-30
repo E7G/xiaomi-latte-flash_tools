@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# Boot the full four-option patch, comparing with gauge/enum's stock VM.
+# Boot the four non-HID options, comparing with gauge/enum's stock VM.
 set -euo pipefail
 export LC_ALL=C
 umask 077

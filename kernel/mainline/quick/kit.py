@@ -18,6 +18,7 @@ FILES = (
     "bluetooth/check.sh", "bluetooth/bcm2e9c.patch",
     "gauge/prepare.sh", "gauge/discharge.patch", "gauge/enum/prepare.sh",
     "gauge/enum/anf1.patch", "tests/mipad2-bq27520-status-test.py",
+    "touch/frames/ftsc-size.patch",
     "touch/check.sh", "touch/try.sh", "touch/build.sh", "touch/module/Makefile",
     "touch/module/latte-touch.c", "backlight/check.sh", "backlight/try.sh",
     "backlight/build.sh", "backlight/module/Makefile", "backlight/module/latte-bl.c",

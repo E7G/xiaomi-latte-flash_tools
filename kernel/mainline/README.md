@@ -65,9 +65,10 @@ bash kernel/mainline/quick/compose.sh /path/to/linux-7.4 "$PWD/latte-review" blu
 - `bluetooth`：固件隐藏的 [BCM2E9C](bluetooth/README.md)，不是修复蓝牙配对。
 - `anf1`：**仅在没有电池且确认 [0x55 地址冲突](gauge/enum/README.md) 时选**。已有电池就跳过。
 - `discharge`：[满电状态误报](gauge/README.md)，不改变充电策略。
+- `frames`：只在 [FTSC1000 已枚举但出现报文长度错误](touch/README.md)时考虑，不是启用触屏的必选项。
 - `exact`：让共享内核只在精确匹配小米平板 2 时套用五处硬件配置，不会添加驱动。
 
-可任选一到四项。生成单份可撤销的 `mipad2.patch` 和前后校验清单，不会改源码、编译内核或安装。
+可任选一到五项。生成单份可撤销的 `mipad2.patch` 和前后校验清单，不会改源码、编译内核或安装。
 需要干净的上游 7.4 源码；不能用在 LPAT31、整机补丁树或发行版内核上。
 [应用、撤销与验证范围](quick/README.md)。
 

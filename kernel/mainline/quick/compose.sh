@@ -5,10 +5,10 @@ set -euo pipefail
 export LC_ALL=C
 umask 077
 usage() {
-    echo "Usage (non-root): bash $0 LINUX_74 NEW_DIR [bluetooth] [anf1] [discharge] [exact]" >&2
+    echo "Usage (non-root): bash $0 LINUX_74 NEW_DIR [bluetooth] [anf1] [discharge] [exact] [frames]" >&2
     exit 2
 }
-[[ $EUID != 0 && $# -ge 3 && $# -le 6 ]] || usage
+[[ $EUID != 0 && $# -ge 3 && $# -le 7 ]] || usage
 base=$(dirname "$(dirname "$(realpath -e "$0")")")
 src=$(realpath -e -- "$1")
 dst=$(realpath -m -- "$2")
@@ -18,12 +18,13 @@ dst=$(realpath -m -- "$2")
 case "$dst/" in "$src/"*|"$base/"*) usage ;; esac
 case "$dst" in *$'\n'*|*\\*) usage ;; esac
 shift 2
-bt=0; ac=0; dg=0; exact=0
+bt=0; ac=0; dg=0; exact=0; frames=0
 for item in "$@"; do
     case "$item" in
         bluetooth) [[ $bt == 0 ]] || usage; bt=1 ;;
         anf1) [[ $ac == 0 ]] || usage; ac=1 ;;
         discharge) [[ $dg == 0 ]] || usage; dg=1 ;;
+        frames) [[ $frames == 0 ]] || usage; frames=1 ;;
         exact) [[ $exact == 0 ]] || usage; exact=1 ;;
         *) usage ;;
     esac
@@ -91,6 +92,17 @@ if (( exact )); then
         sed -i -e '/DMI_MATCH(DMI_SYS_VENDOR, "Xiaomi Inc")/s/DMI_MATCH/DMI_EXACT_MATCH/' \
                -e '/DMI_MATCH(DMI_PRODUCT_NAME, "Mipad2")/s/DMI_MATCH/DMI_EXACT_MATCH/' "result/$file"
     done < "$pins"
+fi
+if (( frames )); then
+    h=drivers/hid/i2c-hid/i2c-hid-core.c
+    files+=("$h")
+    install -Dm644 "$src/$h" "orig/$h"
+    echo "c797152f5933d3d0943b6f156e88659505e6fba9c9f06712516a9a01397afe9d  orig/$h" | sha256sum -c -
+    patch=$base/touch/frames/ftsc-size.patch
+    echo "d7dfa27d8088c8084c1d3933c43b19a2fc6ff4344d1ad534b42dabd7eaa8c938  $patch" | sha256sum -c -
+    install -Dm644 "orig/$h" "result/$h"
+    (cd result; git apply "$patch")
+    echo "f12bef0aec520991aeff4ea25f8547392da3d64515de0c683ba7b2915865eac5  result/$h" | sha256sum -c -
 fi
 for file in "${files[@]}"; do
     cmp "$src/$file" "orig/$file"

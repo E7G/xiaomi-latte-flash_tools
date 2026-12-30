@@ -23,7 +23,7 @@ base=$PWD/$kit/kernel/mainline
 app=$PWD/$kit/mipad2
 (cd "$kit"
     sha256sum --strict --quiet -c SHA256SUMS
-    [[ $(wc -l < SHA256SUMS) == 40 && $(find . -type f | wc -l) == 41 ]]
+    [[ $(wc -l < SHA256SUMS) == 41 && $(find . -type f | wc -l) == 42 ]]
     [[ ! $(find . ! -type f ! -type d -print -quit) ]]
     [[ $(find . -type f -perm /111) == ./mipad2 ]]
     python3 -IB - <<'PY'
@@ -58,8 +58,8 @@ if [[ $(cat /sys/class/dmi/id/product_name 2>/dev/null || :) != Mipad2 ]]; then
     "$app" build unused
     [[ ! -e unused ]]
 fi
-"$app" patch "$src" review exact discharge anf1 bluetooth
-echo "27b26970e296c5c793e70aa71b55234b2f146efa346d0b23e77dcea5d55ca11c  review/mipad2.patch" | sha256sum -c -
+"$app" patch "$src" review frames exact discharge anf1 bluetooth
+echo "623b3ada2ff9805a7e387b25c2fa07996d45ea19eb451b6419f2515fc4531ff6  review/mipad2.patch" | sha256sum -c -
 for m in touch backlight; do
     bash "$base/$m/build.sh" "$PWD/$m" "$headers"
 done

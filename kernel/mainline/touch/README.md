@@ -58,7 +58,37 @@ sudo sh kernel/mainline/touch/try.sh "$PWD/latte-touch-build/latte-touch.ko"
   若能枚举却无触摸事件，保留 `journalctl -k -b` 中的 I²C-HID 报告长度、复位和 IRQ 信息，
   卸载并回退，不视作适配成功。模拟设备发送的是合法报文，不代表实际面板的时序或固件。
 
+## 已枚举但触摸无事件：先检查日志，再决定是否重编
+
+若普通用户可读内核日志，运行：
+
+```sh
+journalctl -k -b --no-pager | grep -F 'i2c-FTSC1000:' | grep -F 'incomplete report ('
+```
+
+只有本机的 `i2c-FTSC1000`、HID `0018:2808:509C` 已绑定，触摸时反复出现上述**长度异常**，
+才考虑 `frames`。必须已确认是报文内的长度字段异常，不是总线短读、复位、供电或 IRQ 故障。
+不匹配时保持原样。日志权限不足、无设备或只有能枚举的证据均不足以建议使用。
+
+```bash
+bash kernel/mainline/quick/compose.sh /path/to/linux-7.4 "$HOME/ftsc-review" frames
+```
+
+按[补丁说明](../quick/README.md)审核、应用或撤销。它只改上游 7.4 的 I²C-HID 核心，
+不替你启用面板或加载驱动。只对 DMI 精确一致、地址 `0x38`、设备名 `i2c-FTSC1000`
+和上述 VID/PID 同时匹配的设备启用已有 `BAD_INPUT_SIZE` 行为。该行为仅在总线成功返回预期字节数、
+长度字段非零但小于 2 或超过接收长度时，按实际接收长度处理；不会补齐短读或改变零长度复位。
+不适用于集成内核或 `i2c-FTSC1000:00`。虚拟机验证的是模拟报文，不是这台平板需要此选项的证据。
+
 ## 本地复现
+
+**可选的报文长度回归**：先用下方步骤生成原版测试内核。再运行
+`bash kernel/mainline/touch/frames/build-test.sh /path/to/linux-7.4.tar.xz /path/to/stock-build "$PWD/frames-results"`。
+同一套模块、UEFI、输入读取器及 10 字节模拟报文，原版对长度字段 11 和 1 均报告错误且没有对应触摸事件；
+适配版在目标机型上可读到按下、坐标和抬起，正常报文继续通过。
+两个近似机型上，原外置模块先拒绝加载；随后用只允许 QEMU 测试板加载的对照模块验证核心仍拒绝异常报文。
+仅在临时目录构建该对照模块，不放进工具包。
+
 
 使用 Linux x86-64 非 root 用户，工具和 tar 包 SHA-256 见
 [工作流](../../../.github/workflows/mipad2-touch.yml)。传入全新解压、未经补丁的 7.4 和两个新目录：
