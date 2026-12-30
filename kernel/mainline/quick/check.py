@@ -212,6 +212,41 @@ def missing_gauge(root, release):
     return "未找到 bq27520 电池，先检查板级枚举；状态补丁不负责创建设备"
 
 
+def charger_snapshot(root, supplies):
+    chargers = [p for p in supplies.glob("bq25890-charger-*")
+                if re.fullmatch(r"bq25890-charger-[0-9]+", p.name)]
+    if len(chargers) != 1:
+        return None
+    node = chargers[0]
+    if (not linked(node / "device/driver", root / "sys/bus/i2c/drivers/bq25890-charger")
+            or read(node / "type") != "USB" or read(node / "model_name") != "BQ25890"):
+        return None
+    online = read(node / "online")
+    # Stock 7.4 may have no usb_type. Never derive it from an input limit.
+    types = read(node / "usb_type") if online == "1" else ""
+    return node.name, online, types
+
+
+def selected_usb_type(types):
+    tokens = types.split()
+    selected = [t for t in tokens if t.startswith("[") and t.endswith("]")]
+    if len(selected) != 1:
+        return ""
+    kind = selected[0][1:-1]
+    tokens[tokens.index(selected[0])] = kind
+    if len(tokens) != len(set(tokens)) or not set(tokens) <= {"Unknown", "SDP", "CDP", "DCP"}:
+        return ""
+    return kind if kind != "Unknown" else ""
+
+
+def net_flow(microamps):
+    if microamps > 0:
+        return "净充电"
+    if microamps < 0:
+        return "净放电"
+    return "净电流为零"
+
+
 def battery(root, release=None):
     supplies = root / "sys/class/power_supply"
     gauges = [p for p in supplies.glob("bq27520-*") if re.fullmatch(r"bq27520-[0-9]+", p.name)]
@@ -222,21 +257,26 @@ def battery(root, release=None):
     gauge = gauges[0]
     if not linked(gauge / "device/driver", root / "sys/bus/i2c/drivers/bq27xxx-battery"):
         return "未确认 bq27xxx 电量计驱动绑定"
-    chargers = [p for p in supplies.glob("bq25890-charger-*")
-                if re.fullmatch(r"bq25890-charger-[0-9]+", p.name)]
-    charger = chargers[0] if len(chargers) == 1 else None
-    online = read(charger / "online") if charger else ""
+    charger = charger_snapshot(root, supplies)
+    online, types = charger[1:] if charger else ("", "")
     status, capacity = read(gauge / "status"), read(gauge / "capacity")
     current = read(gauge / "current_now")
     if (status not in ("Full", "Charging", "Not charging", "Discharging")
             or not re.fullmatch(r"[0-9]{1,3}", capacity) or int(capacity) > 100
             or not re.fullmatch(r"-?[0-9]{1,9}", current)):
         return "未获得完整的电量计快照"
-    if read(gauge / "status") != status or (charger and read(charger / "online") != online):
-        return "采样时供电状态变化，请稍后再查"
+    microamps = int(current)
+    again = read(gauge / "current_now")
+    if (read(gauge / "status") != status or charger_snapshot(root, supplies) != charger
+            or not re.fullmatch(r"-?[0-9]{1,9}", again)
+            or net_flow(microamps) != net_flow(int(again))):
+        return "采样时供电状态变化或读数不完整，请稍后再查"
     source = {"0": "外部供电离线", "1": "外部供电在线"}.get(online, "外部供电状态未知")
-    line = f"{capacity}% | {status} | {int(current) / 1000:g} mA | {source}"
-    if status == "Full" and int(current) < 0:
+    if online == "1":
+        kind = selected_usb_type(types)
+        source += f"（驱动报告 {kind}）" if kind else "（USB 类型未知）"
+    line = f"{capacity}% | {status} | 电池{net_flow(microamps)} {microamps / 1000:g} mA | {source}"
+    if status == "Full" and microamps < 0:
         line += "；满电标志与负电流并存，请复查，见 gauge/README.md"
     return line
 

@@ -155,7 +155,17 @@ class Overview(unittest.TestCase):
         put(gauge / "capacity", "100")
         put(gauge / "current_now", "-836000")
         self.assertIn("状态未知", quick.battery(self.root))
-        online = put(supplies / "bq25890-charger-1/online", "0")
+        charger = supplies / "bq25890-charger-1"
+        online = put(charger / "online", "0")
+        put(charger / "type", "USB")
+        put(charger / "model_name", "BQ25890")
+        self.assertIn("状态未知", quick.battery(self.root))
+        path = bus / "drivers/bq25890-charger"
+        path.mkdir()
+        device = bus / "devices/i2c-bq25890"
+        device.mkdir()
+        (charger / "device").symlink_to(device)
+        (device / "driver").symlink_to(path)
         report = quick.battery(self.root)
         for word in ("100%", "-836 mA", "离线", "gauge/README.md"):
             self.assertIn(word, report)
@@ -175,6 +185,57 @@ class Overview(unittest.TestCase):
             self.assertIn("变化", quick.battery(self.root))
         put(supplies / "bq27520-4/type", "Battery")
         self.assertIn("不明确", quick.battery(self.root))
+
+    def test_power_direction_and_input(self):
+        supplies = self.root / "sys/class/power_supply"
+        gauge = supplies / "bq27520-0"
+        charger = supplies / "bq25890-charger-0"
+        for node, driver in ((gauge, "bq27xxx-battery"), (charger, "bq25890-charger")):
+            path = self.root / "sys/bus/i2c/drivers" / driver
+            path.mkdir(parents=True)
+            (node / "device").mkdir(parents=True)
+            (node / "device/driver").symlink_to(path)
+        put(gauge / "type", "Battery")
+        put(gauge / "capacity", "11")
+        put(gauge / "status", "Charging")
+        current = put(gauge / "current_now", "1775000")
+        put(charger / "type", "USB")
+        model = put(charger / "model_name", "BQ25890")
+        online = put(charger / "online", "1")
+        put(charger / "input_current_limit", "3250000")
+        self.assertIn("USB 类型未知", quick.battery(self.root))
+        usb = put(charger / "usb_type", "Unknown SDP [DCP] CDP")
+        report = quick.battery(self.root)
+        for word in ("11%", "净充电 1775 mA", "驱动报告 DCP"):
+            self.assertIn(word, report)
+        self.assertNotIn("3250", report)
+        put(current, "-836000")
+        put(gauge / "status", "Discharging")
+        put(usb, "Unknown [SDP] DCP CDP")
+        report = quick.battery(self.root)
+        self.assertIn("净放电 -836 mA", report)
+        self.assertIn("在线（驱动报告 SDP）", report)
+        put(online, "0")
+        self.assertNotIn("SDP", quick.battery(self.root))
+        put(online, "1")
+        put(model, "BQ25892")
+        self.assertIn("状态未知", quick.battery(self.root))
+        put(model, "BQ25890")
+        original = quick.read
+        for attr, values in ((usb, ["[SDP] DCP", "SDP [DCP]"]),
+                             (current, ["-1000", "1000"]), (current, ["0", "-1000"]),
+                             (current, ["-1000", ""])):
+            samples = iter(values)
+            with patch.object(quick, "read", lambda p: next(samples) if p == attr else original(p)):
+                self.assertIn("稍后", quick.battery(self.root))
+        put(supplies / "bq25890-charger-1/online", "1")
+        self.assertIn("状态未知", quick.battery(self.root))
+
+    def test_usb_type(self):
+        self.assertEqual(quick.selected_usb_type("Unknown SDP DCP [CDP]"), "CDP")
+        for bad in ("SDP DCP", "[Unknown] SDP DCP", "[DCP] [SDP]", "[DCP] DCP",
+                    "x[DCP]", "[DCP] x", "[]", "DCP]", "[PD]", ""):
+            self.assertEqual(quick.selected_usb_type(bad), "")
 
     def test_audio_enumeration(self):
         bus = self.root / "sys/bus"
