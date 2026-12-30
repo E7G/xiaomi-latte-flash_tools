@@ -1,0 +1,61 @@
+name: Mi Pad 2 bezel keys on released kernels
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [codex/mipad2-7.2-integrated]
+    paths:
+      - device_files/61-mipad2-navkeys-72.rules
+      - kernel/mainline/navkeys/**
+      - .github/workflows/mipad2-bezel-keys.yml
+permissions:
+  contents: read
+jobs:
+  evdev:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch published test inputs without installing any kernel
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends busybox-static
+          mkdir "$RUNNER_TEMP/inputs"
+          cd "$RUNNER_TEMP/inputs"
+          common=https://github.com/E7G/xiaomi-latte-flash_tools/releases/download
+          get() { curl -fsSL --retry 3 --max-time 300 -o "$1" "$2"; }
+          get ml1.zip "$common/mipad2-74-ml1-arch-lab-20261230/mipad2-7.4-ml1-lab.zip"
+          get ml2.zip "$common/mipad2-74-ml2-binder-lab-20261230/mipad2-7.4-ml2-binder-lab.zip"
+          get lpat31.tar.zst https://github.com/E7G/linux_latte/releases/download/mipad2-7.2.15-lpat31-cloud-fallback-20261209/mipad2-72-lpat31.tar.zst
+      - name: Run unprivileged QEMU guests with Arch systemd and no hardware passthrough
+        run: |
+          mkdir "$RUNNER_TEMP/bezel"
+          docker run --rm --security-opt=no-new-privileges \
+            --mount "type=bind,src=$PWD/kernel/mainline/navkeys,dst=/repo/kernel/mainline/navkeys,readonly" \
+            --mount "type=bind,src=$PWD/device_files/61-mipad2-navkeys-72.rules,dst=/repo/device_files/61-mipad2-navkeys-72.rules,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/inputs,dst=/inputs,readonly" \
+            --mount "type=bind,src=$(realpath "$(command -v busybox)"),dst=/usr/local/bin/busybox,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/bezel,dst=/results" \
+            -e "OWNER=$(id -u):$(id -g)" \
+            docker.io/library/archlinux:base-devel-20261122.0.629543@sha256:949ecb1661609ab7e8f6854ba03efd62792e7a796313738e94b040c095c20d91 \
+            bash -euo pipefail -c '
+              echo "Server = https://archive.archlinux.org/repos/2026/12/12/\$repo/os/\$arch" > /etc/pacman.d/mirrorlist
+              pacman-key --init
+              pacman-key --populate archlinux
+              pacman -Syu --needed --noconfirm base-devel systemd python cpio tar zstd \
+                qemu-system-x86 qemu-system-x86-firmware edk2-ovmf
+              useradd -m builder
+              chown builder /results
+              trap "chown -R --no-dereference $OWNER /results" EXIT
+              runuser -u builder -- env PATH=/usr/local/bin:/usr/bin \
+                bash /repo/kernel/mainline/navkeys/test-vm.sh \
+                /inputs/ml1.zip /inputs/ml2.zip /inputs/lpat31.tar.zst /results/evdev
+            '
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: mipad2-74-bezel-key-logs
+          retention-days: 30
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/bezel/evdev/
