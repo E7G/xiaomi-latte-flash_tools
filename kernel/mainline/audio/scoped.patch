@@ -1,0 +1,90 @@
+diff --git a/sound/soc/intel/common/soc-acpi-intel-cht-match.c b/sound/soc/intel/common/soc-acpi-intel-cht-match.c
+index 442ef30ffcc78e883dddbc90bb2c814f1c1add64..2ef9360d9d151befb565152ec1a2f297329c38b2 100644
+--- a/sound/soc/intel/common/soc-acpi-intel-cht-match.c
++++ b/sound/soc/intel/common/soc-acpi-intel-cht-match.c
+@@ -128,6 +128,70 @@ static const struct snd_soc_acpi_codecs da7213_comp_ids = {
+ 
+ };
+ 
++#if IS_ENABLED(CONFIG_SND_SOC_INTEL_CHT_BSW_RT5659_MACH)
++/* RTK3 has either one I2C resource or the codec followed by both amps. */
++static acpi_status cht_mipad2_i2c(struct acpi_resource *res, void *data)
++{
++	static const u16 addresses[] = { 0x1b, 0x37, 0x34 };
++	struct acpi_resource_i2c_serialbus *bus = &res->data.i2c_serial_bus;
++	unsigned int *count = data;
++
++	if (res->type != ACPI_RESOURCE_TYPE_SERIAL_BUS)
++		return AE_OK;
++
++	if (*count >= ARRAY_SIZE(addresses) ||
++	    bus->type != ACPI_RESOURCE_SERIAL_TYPE_I2C ||
++	    bus->producer_consumer != ACPI_CONSUMER ||
++	    bus->slave_mode != ACPI_CONTROLLER_INITIATED ||
++	    bus->access_mode != ACPI_I2C_7BIT_MODE ||
++	    bus->slave_address != addresses[*count] ||
++	    bus->connection_speed != 400000 ||
++	    !bus->resource_source.string_ptr ||
++	    strcmp(bus->resource_source.string_ptr, "\\_SB.PCI0.I2C2"))
++		return AE_BAD_DATA;
++
++	(*count)++;
++	return AE_OK;
++}
++
++/*
++ * The Xiaomi Mi Pad 2 describes the same codec twice. Windows mode
++ * exposes RTK3, not RTK1. Match the firmware path, not the bus suffix.
++ */
++static struct snd_soc_acpi_mach *cht_mipad2_quirk(void *arg)
++{
++	struct acpi_device *codec;
++	acpi_handle handle;
++	unsigned int count = 0;
++	bool match;
++
++	if (!dmi_match(DMI_SYS_VENDOR, "Xiaomi Inc") ||
++	    !dmi_match(DMI_PRODUCT_NAME, "Mipad2") ||
++	    ACPI_FAILURE(acpi_get_handle(NULL, "\\_SB.PCI0.I2C2.RTK3", &handle)))
++		return NULL;
++
++	codec = acpi_dev_get_first_match_dev("10EC5659", NULL, -1);
++	if (!codec)
++		return NULL;
++
++	match = codec->handle == handle && codec->flags.enumeration_by_parent &&
++		codec->status.enabled && codec->status.functional &&
++		acpi_dev_hid_uid_match(codec, "10EC5659", 2);
++	/* get_next drops the first reference. Reject ambiguous firmware. */
++	codec = acpi_dev_get_next_match_dev(codec, "10EC5659", NULL, -1);
++	if (codec) {
++		acpi_dev_put(codec);
++		return NULL;
++	}
++
++	if (!match || ACPI_FAILURE(acpi_walk_resources(handle, METHOD_NAME__CRS,
++						       cht_mipad2_i2c, &count)))
++		return NULL;
++
++	return (count == 1 || count == 3) ? arg : NULL;
++}
++#endif
++
+ /* Cherryview-based platforms: CherryTrail and Braswell */
+ struct snd_soc_acpi_mach  snd_soc_acpi_intel_cherrytrail_machines[] = {
+ 	{
+@@ -215,6 +279,14 @@ struct snd_soc_acpi_mach  snd_soc_acpi_intel_cherrytrail_machines[] = {
+ 		.drv_name = "sof_pcm512x",
+ 		.sof_tplg_filename = "sof-cht-src-50khz-pcm512x.tplg",
+ 	},
++#if IS_ENABLED(CONFIG_SND_SOC_INTEL_CHT_BSW_RT5659_MACH)
++	{
++		.id = "10EC5659",
++		.drv_name = "cht-bsw-rt5659",
++		.machine_quirk = cht_mipad2_quirk,
++		.fw_filename = "intel/fw_sst_22a8.bin",
++	},
++#endif
+ 	/*
+ 	 * Special case for the Lenovo Yoga Tab 3 Pro YT3-X90 where the DSDT
+ 	 * misses the codec. Match on the SST id instead, lenovo_yt3_x90_quirk()

@@ -5,6 +5,7 @@ on:
     branches: [codex/mipad2-7.2-integrated]
     paths:
       - kernel/mainline/touch/**
+      - kernel/mainline/audio/**
       - kernel/mainline/backlight/**
       - kernel/mainline/display/**
       - kernel/mainline/patches/**
@@ -16,7 +17,7 @@ permissions:
 jobs:
   touch:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -88,3 +89,17 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
           path: ${{ runner.temp }}/display/
+
+      - name: Compare four Cherry Trail sound card selectors on synthetic ACPI
+        working-directory: kernel/mainline/audio/vm
+        run: |
+          mkdir "$RUNNER_TEMP/audio"
+          bash test.sh "$RUNNER_TEMP/linux-7.4" "$RUNNER_TEMP/kbuild" "$RUNNER_TEMP/audio/vm"
+          bash board.sh "$RUNNER_TEMP/linux.tar.xz" "$RUNNER_TEMP/audio/board"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: mipad2-74-audio-logs
+          retention-days: 30
+          if-no-files-found: warn
+          path: ${{ runner.temp }}/audio/

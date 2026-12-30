@@ -1,0 +1,58 @@
+name: Mi Pad 2 AUD1 signed kernel lab
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [codex/mipad2-7.2-integrated]
+    paths:
+      - kernel/mainline/audio/**
+      - kernel/mainline/display/recipe.py
+      - kernel/mainline/display/chv-init.patch
+      - kernel/mainline/display/stock.sha256
+      - kernel/mainline/binder/recipe.py
+      - kernel/mainline/binder/ml2.config
+      - kernel/mainline/binder/ipc.c
+      - kernel/mainline/binder/check-versions.py
+      - kernel/mainline/patches/**
+      - kernel/mainline/arch/**
+      - kernel/mainline/tools/**
+      - kernel/mainline/tests/**
+      - kernel/mainline/mipad2_defconfig
+      - kernel/mainline/build.sh
+      - kernel/mainline/SHA256SUMS
+      - kernel/mainline/support.py
+      - kernel/mainline/patched.sha256
+      - .github/workflows/mipad2-audio.yml
+permissions:
+  contents: read
+jobs:
+  aud1:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 105
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify AUD1 derivation and negative controls
+        run: python3 -IB kernel/mainline/audio/test-recipe.py
+      - name: Install host prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends busybox-static binutils
+      - name: Build stock 7.4 plus AUD1 and exercise signed SST modules in UEFI
+        run: JOBS=4 bash kernel/mainline/audio/container.sh "$RUNNER_TEMP/aud1"
+      - name: Check package and selected and rejected machines
+        run: |
+          cd "$RUNNER_TEMP/aud1"
+          echo '13d490a68974d4d68d890ecc6a1c3a1969efb84f3df8d0789a43cd24c6cd1ca7  artifacts/recipe.sha256' | sha256sum -c -
+          echo 'f6f8decee62ddf2cc89f2df1aea773f6991c2761acd1a6ec94c6dfedffc3e5c0  artifacts/patched.sha256' | sha256sum -c -
+          sha256sum -c results/versions.sha256
+          test -s results/regression/mipad2-ucm-real-parser-test.json
+          (cd artifacts; sha256sum --quiet -c SHA256SUMS)
+          diff -u <(printf 'AUD1_PASS=tablet\nAUD1_PASS=model\n') results/result.txt
+          if find . -name '*.pem' -print -quit | grep -q .; then exit 1; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mipad2-7.4-aud1-lab
+          if-no-files-found: error
+          retention-days: 30
+          path: ${{ runner.temp }}/aud1/

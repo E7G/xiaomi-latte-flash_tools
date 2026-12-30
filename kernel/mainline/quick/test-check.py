@@ -90,6 +90,84 @@ class Overview(unittest.TestCase):
         put(self.pci / "other/device", "0x43ec")
         self.assertIn("唯一", quick.wifi(self.root))
 
+    def test_audio_enumeration(self):
+        bus = self.root / "sys/bus"
+        devices = bus / "acpi/devices"
+        node = devices / "10EC5659:41"
+        self.assertIn("ACPI 枚举", quick.audio(self.root))
+        for name, value in (("status", "15"), ("hid", "10EC5659"), ("uid", "2"),
+                            ("path", r"\_SB_.PCI0.I2C2.RTK3")):
+            put(node / name, value)
+        other = put(devices / "10EC5659:00/status", "15")
+        self.assertIn("唯一", quick.audio(self.root))
+        put(other, "0")
+        put(node / "uid", "1")
+        self.assertIn("跳过", quick.audio(self.root))
+        put(node / "uid", "2")
+        client = bus / "i2c/devices/i2c-10EC5659:41"
+        client.mkdir(parents=True)
+        companion = client / "firmware_node"
+        companion.symlink_to(other.parent)
+        self.assertIn("I²C", quick.audio(self.root))
+        companion.unlink()
+        companion.symlink_to(node)
+        driver = bus / "i2c/drivers/rt5659"
+        (client / "driver").symlink_to(driver)
+        self.assertIn("编解码器驱动", quick.audio(self.root))
+        driver.mkdir(parents=True)
+        self.assertIn("控制器", quick.audio(self.root))
+        dsp = devices / "808622A8:00"
+        put(dsp / "status", "15")
+        put(dsp / "path", r"\_SB_.PCI0.LPEA")
+        put(dsp / "uid", "1")
+        self.assertIn("仅装 UCM 不够", quick.audio(self.root))
+        put(dsp / "status", "0")
+        self.assertNotIn("仅装 UCM", quick.audio(self.root))
+
+    def test_audio_card(self):
+        platform = self.root / "sys/bus/platform"
+        board = platform / "devices" / quick.MACHINE
+        driver = platform / "drivers" / quick.MACHINE
+        board.mkdir(parents=True)
+        driver.mkdir(parents=True)
+        self.assertIn("未确认机器驱动", quick.audio(self.root))
+        (board / "driver").symlink_to(driver)
+        sound = self.root / "sys/class/sound"
+        hdmi = platform / "devices/hdmi"
+        hdmi.mkdir()
+        for card, dev in (("card0", hdmi), ("card3-other", board)):
+            (sound / card).mkdir(parents=True)
+            (sound / card / "device").symlink_to(dev)
+        self.assertIn("未找到所属", quick.audio(self.root))
+        (sound / "card3").mkdir()
+        (sound / "card3/device").symlink_to(board)
+        self.assertIn("已注册为 card3", quick.audio(self.root))
+        (sound / "card4").mkdir()
+        (sound / "card4/device").symlink_to(board)
+        self.assertIn("不明确", quick.audio(self.root))
+
+    def test_audio_files(self):
+        name = "fw_sst_22a8.bin"
+        put(self.fw / "brcm" / name, b"wrong")
+        self.assertIn("未找到", quick.firmware(self.root, "7.4.0", name, "intel"))
+        put(self.fw / "intel" / (name + ".xz"), b"fixture")
+        put(self.config, gzip.compress(b"CONFIG_FW_LOADER_COMPRESS_XZ=y\n"))
+        self.assertIn("未核验版本", quick.firmware(self.root, "7.4.0", name, "intel"))
+        self.assertIn("HiFi.conf", quick.ucm(self.root))
+        files = runpy.run_path(str(here.parent / "support.py"))["FILES"]
+        pins = []
+        for src, directory, digest in files:
+            if Path(directory) != quick.UCM:
+                continue
+            put(self.root / directory / Path(src).name, src)
+            pins.append((src, directory, hashlib.sha256(src.encode()).hexdigest()))
+        self.assertEqual(len(pins), 4)
+        with patch.object(quick.runpy, "run_path", return_value={"FILES": pins}):
+            self.assertIn("4 个文件匹配", quick.ucm(self.root))
+            put(self.root / quick.UCM / "HiFi.conf", b"modified")
+            self.assertIn("HiFi.conf", quick.ucm(self.root))
+            self.assertNotIn("FactoryAmplifiers.conf", quick.ucm(self.root))
+
     def status(self):
         return quick.firmware(self.root, "7.4.0", quick.NVRAM)
 

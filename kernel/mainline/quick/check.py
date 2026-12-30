@@ -6,6 +6,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import runpy
 import selectors
 import subprocess
 import sys
@@ -19,6 +20,8 @@ PINS = {
     NVRAM: "df28d50cf453d3e13a4125a2b2f80ffa48207e9562729edefdf30aa40e91d73d",
     HCD: "a0043d2b08feca9541c72ddff7a14bd4a8811151aa0a1a19df575019cf608ca6",
 }
+MACHINE = "cht-bsw-rt5659"
+UCM = Path("usr/share/alsa/ucm2/conf.d") / MACHINE
 ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
 
 
@@ -80,7 +83,7 @@ def matches(path, name, suffix):
     return "匹配项目版本" if hashlib.sha256(data).hexdigest() == PINS[name] else "与项目版本不同，不覆盖"
 
 
-def firmware(root, release, name):
+def firmware(root, release, name, vendor="brcm"):
     # firmware_loader tries every directory before advancing to the next suffix.
     fw = root / "lib/firmware"
     override = read(root / "sys/module/firmware_class/parameters/path")
@@ -91,7 +94,7 @@ def firmware(root, release, name):
     supported = compression(root)
     for suffix in [""] + ([".zst", ".xz"] if supported is None else supported):
         for directory in paths:
-            path = directory / "brcm" / (name + suffix)
+            path = directory / vendor / (name + suffix)
             try:
                 if not path.is_file():
                     continue
@@ -117,6 +120,73 @@ def wifi(root):
     if not any((p / "wireless").is_dir() or (p / "phy80211").exists() for p in (dev / "net").glob("*")):
         return "已绑定，未找到无线接口"
     return "板载无线接口已注册（未测试联网）"
+
+
+def linked(path, target):
+    try:
+        return path.is_symlink() and path.samefile(target)
+    except OSError:
+        return False
+
+
+def audio(root):
+    # Never assume :00/:01, card0, or that an HDMI card belongs to this codec.
+    bus = root / "sys/bus"
+    board = bus / "platform/devices" / MACHINE
+    cards = [c.name for c in (root / "sys/class/sound").glob("card[0-9]*")
+             if re.fullmatch(r"card[0-9]+", c.name) and linked(c / "device", board)]
+    if cards:
+        if len(cards) != 1 or not linked(board / "driver", bus / "platform/drivers" / MACHINE):
+            return "声卡归属不明确，请检查平台驱动"
+        return f"{MACHINE} 已注册为 {cards[0]}（未测试播放、录音或耳机）"
+    if board.is_dir():
+        if not linked(board / "driver", bus / "platform/drivers" / MACHINE):
+            return "已创建声卡平台设备，未确认机器驱动绑定；检查模块和延迟探测"
+        return "机器驱动已绑定，未找到所属 ALSA 声卡"
+    acpi = bus / "acpi/devices"
+    codecs = list(acpi.glob("10EC5659:*"))
+    live = [node for node in codecs if read(node / "status") != "0"]
+    if len(live) != 1:
+        return "未确认唯一可见的 RT5659，先检查 ACPI 枚举"
+    node = live[0]
+    if (read(node / "hid"), read(node / "uid"), read(node / "path"), read(node / "status")) != (
+            "10EC5659", "2", r"\_SB_.PCI0.I2C2.RTK3", "15"):
+        return "RT5659 不符合已知 Windows 模式 RTK3 描述，跳过判断"
+    client = bus / "i2c/devices" / ("i2c-" + node.name)
+    if not linked(client / "firmware_node", node):
+        return "找到 RTK3，但未确认对应的 I²C 设备"
+    if not linked(client / "driver", bus / "i2c/drivers/rt5659"):
+        return "RTK3 已枚举，未确认 rt5659 编解码器驱动绑定"
+    dsp = [d for d in acpi.glob("808622A8:*") if read(d / "status") == "15"]
+    if (len(dsp) != 1 or read(dsp[0] / "path") != r"\_SB_.PCI0.LPEA"
+            or read(dsp[0] / "uid") != "1"):
+        return "rt5659 已绑定，未确认唯一的 808622A8 音频控制器"
+    return ("编解码器已绑定但没有 cht-bsw-rt5659 平台设备；检查 SST 与声卡匹配。"
+            "原版 7.4 缺此匹配，仅装 UCM 不够，见 audio/README.md")
+
+
+def ucm(root):
+    # Reuse the offline manifest, not support.py's download entry point.
+    data = runpy.run_path(str(BASE / "support.py"))
+    profiles = [(Path(src).name, digest) for src, directory, digest in data["FILES"]
+                if directory == str(UCM) + "/"]
+    if len(profiles) != 4:
+        return "未确认项目清单"
+    bad = []
+    for name, digest in profiles:
+        path = root / UCM / name
+        try:
+            if path.is_file():
+                with path.open("rb") as f:
+                    content = f.read(65537)
+                if len(content) <= 65536 and hashlib.sha256(content).hexdigest() == digest:
+                    continue
+        except OSError:
+            pass
+        bad.append(name)
+    if bad:
+        return "项目目录下缺失、不可读或版本不同：" + "、".join(bad) + "（不覆盖）"
+    return "4 个文件匹配项目版本（未检查当前会话是否加载）"
 
 
 def inspect(label, script, *args):
@@ -161,6 +231,9 @@ def main(root, machine, release):
     print("Wi-Fi：" + wifi(root))
     for name in ("brcmfmac4356-pcie.bin", NVRAM, HCD):
         print(f"  {name}：{firmware(root, release, name)}")
+    print("板载音频：" + audio(root))
+    print("  Intel SST：intel/fw_sst_22a8.bin：" + firmware(root, release, "fw_sst_22a8.bin", "intel"))
+    print("  ALSA UCM：" + ucm(root))
     print("上述固件仅检查磁盘上的文件，不代表本次启动实际加载的内容。")
 
 

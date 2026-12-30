@@ -13,7 +13,7 @@ python3 -IB kernel/mainline/quick/check.py
 ```
 
 支持 7.4、Arch 7.3.11-arch1-2 和 LPAT31。按当前内核调用相应的触屏、方向、三键、屏幕背光和蓝牙只读检查，
-并识别板载 Wi-Fi 及固件。只打印建议，不加载模块、安装文件或改启动项。需要 Python 3.11+、
+并识别板载 Wi-Fi、音频设备、固件及 ALSA UCM 文件。只打印建议，不加载模块、安装文件或改启动项。需要 Python 3.11+、
 系统自带的 udev 工具，以及读取压缩固件时所需的 zstd 或 xz。子检查的退出码见各自说明。
 CANDIDATE 仅表示值得进一步检查；固件匹配不证明本次已加载。**这条命令不会替你安装内核**。
 
@@ -35,6 +35,8 @@ bash kernel/mainline/quick/build.sh "$PWD/mipad2-modules"
 
 **已亮屏但没有亮度滑块？** 运行 `sh kernel/mainline/backlight/check.sh`。如果原版内核已枚举 BL02 但没有驱动，
 可[只编译一个临时背光模块](backlight/README.md)，不需要改 ACPI 或重编内核。尚待实机验证。
+
+**只有 HDMI 或找不到板载声卡？** 先看一键检查的“板载音频”一行，再看[RT5659 分步诊断与 AUD1 独立构建](audio/README.md)。只装 UCM 不能补齐内核缺失的声卡驱动。
 
 **Wi-Fi 正常但没有板载蓝牙？** 运行 `sh kernel/mainline/bluetooth/check.sh`。先分辨固件隐藏和驱动未绑定，再看[单文件 ACPI 补丁](bluetooth/README.md)。
 
