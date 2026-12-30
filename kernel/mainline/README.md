@@ -92,7 +92,7 @@ python3 kernel/mainline/support.py
 （Btrfs @、独立 ESP、LPAT31 默认、USB 恢复串口、外接供电、电量至少 50%）。
 不满足时停止，不要为通过检查而改动已有回退项。
 `tools/menu.py` 只根据校验过的 LPAT31 配置和根 UUID 输出独立菜单文本，不安装、不选择启动项。
-实机试验仍需准备与同批模块匹配的独立串口 initramfs、校验 GRUB 读回及单次回退。
+已有指定 GitHub 完整包时，可用[独立槽准备与中断复核](tablet/README.md)核对配套串口镜像、模块和 GRUB 读回。该步骤不选择启动项，实机单次启动和回退仍需另行验证。
 模块 CMS 签名不是 UEFI Secure Boot 签名。**目前不要用 ML1 替换 LPAT31，也不要复用旧试验脚本或旧 initramfs。**
 
 ## 移植与实测边界
