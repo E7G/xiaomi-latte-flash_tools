@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Bring up the Mi Pad 2 FTSC1000 on stock 7.4 when firmware hides it.
+ * Bring up the Mi Pad 2 FTSC1000 on stock Linux when firmware hides it.
  * Resource values follow linux_latte 785e54aea (x86-android-tablets).
  * This is a one-shot board description, not a replacement HID driver.
  */

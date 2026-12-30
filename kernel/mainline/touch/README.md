@@ -1,7 +1,7 @@
-# 已启动原版 Linux 7.4，但没有内置触屏？
+# 已启动原版 Linux 7.4 或 Arch 7.3.11-arch1-2，但没有内置触屏？
 
 这是**可卸载的外置板级模块**，只补充被固件隐藏的 FTSC1000。沿用发行版内核的
-I²C-HID、hid-multitouch 和 evdev，不需要重编整套内核。只做过 7.4.0 虚拟机验证，
+I²C-HID、hid-multitouch 和 evdev，不需要重编整套内核。已在未打补丁的 7.4.0 测试内核和 Arch 7.3.11-arch1-2 的虚拟机验证，
 尚未在平板的原版 7.4 上确认。它不解决开机、显示、音频或电源管理。
 **不要在 LPAT31、ML1、ML2 或已有同类补丁的内核上加载。**
 
@@ -64,3 +64,23 @@ bash kernel/mainline/touch/vm/test-vm.sh "$PWD/touch-vm-kbuild" "$PWD/touch-resu
 非零异常状态、缺失节点、错误父节点、错误机型、中断冲突；缺失复位 GPIO 时自动撤销。
 负例同时检查模拟总线传输为零。核对 result.txt、各场景日志和 test.config；
 SHA256SUMS 记录该次测试二进制身份，不要求不同工具链生成相同二进制。
+
+### Arch 发行版对照
+
+另用原版 Arch Linux **7.3.11-arch1-2** 的 vmlinuz 和对应头文件、压缩模块跑同一套测试。
+与 7.4 测试内核内置驱动不同，先确认 hid_multitouch、i2c_hid_of 不在内存中，
+再由试用脚本通过 kmod 加载 Arch 提供的 .ko.zst，并确认加载后的设备和事件。
+这不表示其他 7.3 版本、CachyOS 内核或要求强制签名的环境已通过。
+
+```sh
+# Docker + 静态 busybox；自动使用固定 SDK、Arch 归档包和哈希，不安装到主机
+bash kernel/mainline/touch/vm/arch-container.sh "$PWD/touch-arch"
+cmp touch-results/result.txt touch-arch/result.txt
+```
+
+也可以在 Arch 的完整工具链环境下运行
+`bash kernel/mainline/touch/vm/test-vm.sh --arch PACKAGES NEW_OUTPUT`，
+PACKAGES 目录需含 [内核](https://archive.archlinux.org/packages/l/linux/linux-7.3.11.arch1-2-x86_64.pkg.tar.zst)
+及[头文件](https://archive.archlinux.org/packages/l/linux-headers/linux-headers-7.3.11.arch1-2-x86_64.pkg.tar.zst)。
+[包哈希](vm/arch.sh)来自经 Arch 密钥验证的包，签名指纹为
+`05C7775A9E8B977407FE08E69D4C5AA15426DA0A`。虚拟机内的两个外置测试模块本身没有发行版签名。

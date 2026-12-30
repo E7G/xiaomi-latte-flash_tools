@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 set -eu
 bb=/bin/busybox
-export PATH=/bin
+export PATH=/bin LD_LIBRARY_PATH=/lib
 [ "$$" = 1 ] && [ -f /latte-touch-guest ] || exit 2
 trap 'echo TOUCH_FAIL; $bb poweroff -f' EXIT
 $bb mount -t devtmpfs devtmpfs /dev
@@ -27,7 +27,7 @@ case "$mode" in
 esac
 echo "TOUCH_CHECK=$mode,$rc"
 check_input() {
-    sh /try.sh /latte-touch.ko
+    /bin/sh /try.sh /latte-touch.ko
     for n in 1 2 3 4 5; do
         $bb sleep 1
         for ev in /sys/class/input/event*; do
@@ -44,8 +44,17 @@ check_input() {
 }
 case "$mode" in
     hidden)
+        if [ "$($bb uname -r)" = 7.3.11-arch1-2 ]; then
+            [ ! -e /sys/module/i2c_hid_of ]
+            [ ! -e /sys/module/hid_multitouch ]
+        fi
         check_input
-        sh /try.sh /latte-touch.ko
+        if [ "$($bb uname -r)" = 7.3.11-arch1-2 ]; then
+            [ -e /sys/module/i2c_hid_of ]
+            [ -e /sys/module/hid_multitouch ]
+            echo 'ARCH_MODULES=loaded'
+        fi
+        /bin/sh /try.sh /latte-touch.ko
         $bb rmmod latte_touch
         [ ! -e "$client" ]
         [ ! -e /sys/bus/hid/devices/0018:2808:509C.* ]
@@ -58,7 +67,7 @@ case "$mode" in
         echo 'TOUCH_CLEANUP=unload,reload,controller-unbind'
         ;;
     noreset)
-        if sh /try.sh /latte-touch.ko; then exit 1; fi
+        if /bin/sh /try.sh /latte-touch.ko; then exit 1; fi
         [ ! -e /sys/module/latte_touch ]
         [ ! -e "$client" ]
         [ "$($bb cat "$params/requests")" = 1 ]

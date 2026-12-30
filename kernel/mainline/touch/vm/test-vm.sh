@@ -4,19 +4,29 @@
 set -euo pipefail
 export LC_ALL=C
 umask 077
-[[ $EUID != 0 && $# == 2 && $(uname -m) == x86_64 ]]
+[[ $EUID != 0 && $(uname -m) == x86_64 ]]
+arch=0
+if [[ $# == 3 && $1 == --arch ]]; then arch=1; shift; fi
+[[ $# == 2 ]]
 unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE KBUILD_OUTPUT KBUILD_EXTMOD KCONFIG_CONFIG KCONFIG_ALLCONFIG LOCALVERSION CROSS_COMPILE
 here=$(dirname "$(realpath -e "$0")")
-k=$(realpath -e "$1")
-[[ $(cat "$k/include/config/kernel.release") == 7.4.0 ]]
+packages=$(realpath -e "$1")
 mkdir "$2"
 out=$(realpath -e "$2")
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
 mkdir -p root/{bin,proc,sys,dev,tmp} fixture
-mkdir -p root/lib/modules/7.4.0
-touch root/lib/modules/7.4.0/modules.dep
+if (( arch )); then
+    . "$here/arch.sh"
+else
+    version=7.4.0
+    k=$packages
+    image=$k/arch/x86/boot/bzImage
+    mkdir -p root/lib/modules/7.4.0
+    touch root/lib/modules/7.4.0/modules.dep
+fi
+[[ $(cat "$k/include/config/kernel.release") == "$version" ]]
 bash "$here/../build.sh" module "$k"
 cp module/latte-touch.ko root/
 cp "$here"/{latte-mock.c,Makefile} fixture/
@@ -27,10 +37,11 @@ install -m755 "$(command -v busybox)" root/bin/busybox
 install -m755 "$here/guest.sh" root/init
 cp "$here"/../{check,try}.sh root/
 for app in sh cat awk readlink uname id dirname insmod rmmod modprobe modinfo sleep; do ln -s busybox "root/bin/$app"; done
+if (( arch )); then stage_arch; fi
 touch root/latte-touch-guest
 cp "$k/.config" "$out/test.config"
 sha256sum root/*.ko root/reader > "$out/SHA256SUMS"
-sha256sum < "$k/arch/x86/boot/bzImage" | sed 's/  -$/  bzImage/' >> "$out/SHA256SUMS"
+sha256sum < "$image" | sed 's/  -$/  bzImage/' >> "$out/SHA256SUMS"
 firm=${OVMF_DIR:-/usr/share/edk2/x64}
 if [[ -z ${OVMF_DIR:-} && ! -r $firm/OVMF_CODE.4m.fd ]]; then firm=/usr/share/OVMF; fi
 code=$firm/OVMF_CODE.4m.fd
@@ -62,8 +73,12 @@ for mode in hidden occupied visible disabled absent wrong-parent wrong-model con
         -serial stdio -monitor none -nic none -no-reboot -smbios type=0,vendor=LATTE-I2C-TEST \
         -smbios "type=1,manufacturer=Xiaomi Inc,product=$model" -smbios type=2,product=LATTE-I2C-QEMU \
         -acpitable file=test.aml -drive "if=pflash,format=raw,readonly=on,file=$code" \
-        -drive if=pflash,format=raw,file=vars.fd -kernel "$k/arch/x86/boot/bzImage" -initrd rd.gz \
-        -append 'console=ttyS0,115200 panic=1 loglevel=7' </dev/null 2>&1 | tr -d '\r' > "$log"
+        -drive if=pflash,format=raw,file=vars.fd -kernel "$image" -initrd rd.gz \
+        -append 'console=ttyS0,115200 panic=1 loglevel=7 printk.time=0' </dev/null 2>&1 | tr -d '\r' > "$log"
+    if (( arch )); then
+        sed -Ei 's/^\[ *[CT][0-9]+\] (FIXTURE_)/\1/' "$log"
+        if [[ $mode == hidden ]]; then grep -Fxq ARCH_MODULES=loaded "$log"; fi
+    fi
     if ! grep -Fxq "TOUCH_PASS=$mode" "$log" ||
         grep -Eq 'TOUCH_FAIL|WARNING:|BUG:|Oops:|Kernel panic|Call Trace:' "$log"; then
         tail -40 "$log"

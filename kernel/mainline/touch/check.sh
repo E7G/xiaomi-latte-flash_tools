@@ -46,8 +46,8 @@ if [ -n "$found" ] && [ -c "$found" ]; then
 fi
 case "$(uname -r)" in
     *mipad2*) stop 'integrated kernel' ;;
-    7.4|7.4.*|7.4-*) ;;
-    *) stop 'expected stock 7.4' ;;
+    7.3.11-arch1-2|7.4|7.4.*|7.4-*) ;;
+    *) stop 'expected stock 7.4 or Arch 7.3.11-arch1-2' ;;
 esac
 for entry in /sys/bus/i2c/devices/i2c-FTSC1000* /sys/module/latte_touch; do
     [ ! -e "$entry" ] || stop "already registered: $entry"
